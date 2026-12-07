@@ -4,6 +4,19 @@
 
 v1.1.1 起每个版本的完整说明在 [docs/releases](docs/releases)，发布包在 [Releases](https://github.com/WhiteNightShadow/camoufox-reverse-mcp/releases)。
 
+## v1.14.0（2026-12-07）— 请求双通道重放、Cookie 形状摘要、结构化查询参数、会话纪元与 Realm 诊断
+
+- 新增 `replay_request`（第 44 个 MCP 工具）：重放已捕获（或显式 `url`）的请求，支持原位增删 query 参数（保留未改字段顺序、重复项与原始编码）、不区分大小写覆盖请求头（自动剔除 HTTP/2 `:authority` 等伪头与逐跳头）、替换或显式置空 Cookie（`cookie=""` 隔离浏览器上下文 Cookie jar，绝不回显 Cookie 明文）及回放/覆盖请求体；支持 `impersonate=<profile>`（可选依赖 `curl_cffi`）走命名 TLS/HTTP2 指纹通道并在 `transport` 区分 `"browser"` 与 `"curl_cffi:<profile>"`（依赖缺失或未知档位在发包前直接返回 `not_sent`，不静默回退）；默认 `allow_redirects=False` 直接观测 `30x` 门禁（显式开启重定向时自动校验 `http(s)` 目标并在跨域跳剥离 `Cookie`/`Authorization`），响应体保留上限 `2 MiB` 防内存耗尽
+- `cookies` 新增 `action="summary"`：仅返回 Cookie 形状元数据（`name`、值字符长度 `length`、`domain`、`path`、`httpOnly`、`secure`、向下取整的 `expires_in`），绝不返回或哈希凭据值；`domain` / `name` / `url` 过滤语义与 `get` 一致
+- `list_network_requests` 新增有界结构化查询摘要 `query_params`、`query_param_multi` 与可选 `full_url: bool = False`：仅对 `http(s)`/`ws(s)` 请求解析查询串（跳过 `data:`/`blob:` 并限制超长无值键与单条键总数上限），无需拉取整条签名 URL 即可确认参数存在性与重复键计数
+- 会话纪元、实时捕获状态、Realm 诊断与脚本过滤：
+  - 新增 `BrowserManager.session_epoch`（每次成功启动/附加/自愈 +1），由 `launch_browser`、`navigate`、`list_network_requests`、`get_network_request` 与 `replay_request` 统一返回，防止跨重启混淆捕获 ID；`launch_browser` 与 `navigate` 同步返回实时 `capture_active`、`capture_pattern`、`buffer_size`
+  - `evaluate_js` 新增 `realm`（`{world, global_count, has_page_globals}`）随单次求值返回（注：Firefox 主世界 DOM `Window` 在空白页亦自带约 900+ WebIDL 构造器，阈值 `300` 用于区分主世界 DOM Window 与约 76 项的隔离沙箱）；新增 `measure_realm: bool = True`，在监控 `Object.getOwnPropertyNames` 的强反爬页面可传 `False` 跳过枚举
+  - `trace_property_access` 新增预编译 `script_url_pattern` 过滤与 `script_filter` / `coverage.script_attribution` 报告（当前引擎构建未携带脚本来源字段时保持未过滤返回并附说明）
+- 感谢 [@Moojing-jianchuan](https://github.com/Moojing-jianchuan) 贡献本组可观测性与双通道重放能力（#33 #34）
+
+详情见 [v1.14.0](docs/releases/v1.14.0.md)。
+
 ## v1.13.1（2026-11-25）— `list_network_requests` 的 URL 预览不再静默截断
 
 - `list_network_requests`（及 `wait_for(mode="request"|"auto")` 的请求摘要）此前固定将 `url` 按 `[:200]` 截断且不带任何标记：超长 URL 的查询参数会整段消失，返回值看起来仍是完整 URL，极易误判成「请求未携带该参数」。现在截断处补 `…`，并新增 `url_truncated`（bool）与 `url_length`（真实字符长度）两个字段，语义与 `body_truncated` 一致，同时统一清洗孤立 UTF-16 代理项并兼容缺省 `url`

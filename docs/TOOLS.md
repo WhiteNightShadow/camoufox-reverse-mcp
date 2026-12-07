@@ -2,7 +2,7 @@
 
 [中文](TOOLS.md) | [English](TOOLS_en.md)
 
-共 43 个工具，按用途分 10 类。安装方式和启动参数见 [README](../README.md)。
+共 44 个工具，按用途分 10 类。安装方式和启动参数见 [README](../README.md)。
 
 - [可用工具一览](#可用工具一览)
 - [使用场景示例](#使用场景示例)
@@ -56,6 +56,7 @@
 | `intercept_request` | 拦截请求：log / block / modify / mock / stop。`mock_response` 支持 `body`（内联文本）或 `body_file`（≤10 MiB 的常规 UTF-8 文件，相对路径按服务器工作目录解析、每次请求在工作线程重读，两者互斥；注意响应内容对页面脚本可读，勿指向本地敏感凭据文件） |
 | `export_network_capture` | 导出带版本号的 JSON 快照；默认掩码请求头和查询参数、不含 body，不覆盖已有文件 |
 | `compare_network_requests` | 对比 2 到 10 个已捕获的请求，不发请求，也不需要启动浏览器 |
+| `replay_request` | 重放一条已捕获（或显式指定）的请求：支持修改 query 参数 / 请求头 / Cookie / 请求体，并可通过 `impersonate`（可选依赖 `curl_cffi`）切换命名 TLS/HTTP2 指纹发送；返回 `http`、`bytes`、`business_code`、`class`、`session_epoch` 与 `transport` |
 | `save_response_body` | 保存已捕获的响应字节（JS / WASM / JSON / 二进制），不重新请求，不覆盖已有文件 |
 
 ### JSVMP 逆向分析
@@ -129,7 +130,7 @@ instrumentation(
 ### Cookie 与存储
 | 工具 | 说明 |
 |------|------|
-| `cookies(action)` | Cookie 管理：`get` / `header`（按 URL/域名拼装 RFC 6265 `Cookie` 请求头，支持 `output_file` `0600` 落盘且不在上下文回显明文） / `set` / `delete` |
+| `cookies(action)` | Cookie 管理：`get` / `summary`（只读摘要：name、值长度、domain、path、httpOnly、secure、expires_in，**不含值**） / `header`（按 URL/域名拼装 RFC 6265 `Cookie` 请求头，支持 `output_file` `0600` 落盘且不在上下文回显明文） / `set` / `delete` |
 | `get_storage` | 获取 localStorage / sessionStorage |
 | `export_state` / `import_state` | 导出 / 导入完整浏览器状态 |
 

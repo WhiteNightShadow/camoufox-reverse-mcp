@@ -14,7 +14,57 @@ from ..utils.frames import resolve_frame
 from ..utils.worlds import evaluate_in_world
 
 
-def _build_evaluate_script(expression: str, await_promise: bool, world: str, result_format: str = "auto") -> str:
+#: Isolated worlds expose a small fixed set of window own-properties (about 76
+#: in current Firefox builds); the page main world additionally carries the
+#: site's own globals (typically 1000+). The cut-off is a heuristic, not proof.
+REALM_GLOBAL_COUNT_THRESHOLD = 300
+
+#: Minimal realm probe. Object.getOwnPropertyNames returns names only and never
+#: invokes getters, so it reads no page value and cannot run page logic.
+REALM_PROBE_JS = (
+    "(() => {"
+    " try {"
+    "  const w = (typeof window !== 'undefined' && window) ? window : globalThis;"
+    "  if (!w || typeof Object.getOwnPropertyNames !== 'function')"
+    "   return {count: null, error: 'no global object in this context'};"
+    "  return {count: Object.getOwnPropertyNames(w).length};"
+    " } catch (e) {"
+    "  return {count: null, error: e && e.message ? e.message : String(e)};"
+    " }"
+    "})()"
+)
+
+
+def _realm_prelude(measure_realm: bool = True) -> str:
+    """Measure the realm before the caller expression, in the same world.
+
+    The count is attached to whatever payload the wrapper returns, so realm
+    diagnostics travel inside the one evaluation the caller already pays for.
+    When ``measure_realm`` is False (for stealth-sensitive pages that hook
+    ``Object.getOwnPropertyNames`` in the main world), no window enumeration
+    runs and ``__mcp_payload`` is a no-op pass-through.
+    """
+    if not measure_realm:
+        return """
+        const __mcp_payload = (payload) => payload;
+    """
+    return f"""
+        const __mcp_realm = {REALM_PROBE_JS};
+        const __mcp_payload = (payload) => {{
+            payload.realm_global_count = __mcp_realm.count;
+            if (__mcp_realm.error) payload.realm_probe_error = __mcp_realm.error;
+            return payload;
+        }};
+    """
+
+
+def _build_evaluate_script(
+    expression: str,
+    await_promise: bool,
+    world: str,
+    result_format: str = "auto",
+    measure_realm: bool = True,
+) -> str:
     """Build one self-contained evaluator for the selected Firefox world."""
     if world not in {"isolated", "main"}:
         raise ValueError("world must be 'isolated' or 'main'")
@@ -24,51 +74,52 @@ def _build_evaluate_script(expression: str, await_promise: bool, world: str, res
         if await_promise
         else f"(() => {{ return {expression}; }})()"
     )
+    prelude = _realm_prelude(measure_realm=measure_realm)
     if result_format == "json_ascii":
-        body = f"""
+        body = prelude + f"""
             try {{
                 const r = {invocation};
                 const encoded = JSON.stringify(r);
-                if (encoded === undefined) return {{error:'Result has no JSON representation; return a tagged value explicitly',type:'error'}};
+                if (encoded === undefined) return __mcp_payload({{error:'Result has no JSON representation; return a tagged value explicitly',type:'error'}});
                 let ascii = '';
                 for (let i = 0; i < encoded.length; i++) {{
                     const unit = encoded.charCodeAt(i);
                     ascii += unit >= 32 && unit <= 126 ? encoded[i]
                         : String.fromCharCode(92) + 'u' + ('0000' + unit.toString(16)).slice(-4);
                 }}
-                return {{result:ascii,type:typeof r,json_ascii:true}};
-            }} catch(e) {{return {{error:e && e.message ? e.message : String(e),type:'error'}};}}
+                return __mcp_payload({{result:ascii,type:typeof r,json_ascii:true}});
+            }} catch(e) {{return __mcp_payload({{error:e && e.message ? e.message : String(e),type:'error'}});}}
         """
         return ("async " if await_promise else "") + "() => {" + body + "}"
-    body = f"""
+    body = prelude + f"""
         try {{
             const r = {invocation};
             const t = typeof r;
             if (r === undefined || r === null) {{
-                return {{ result: null, type: t, is_undefined: r === undefined }};
+                return __mcp_payload({{ result: null, type: t, is_undefined: r === undefined }});
             }}
             if (t === 'symbol') {{
-                return {{ result: null, type: 'symbol', symbol_desc: r.toString() }};
+                return __mcp_payload({{ result: null, type: 'symbol', symbol_desc: r.toString() }});
             }}
             if (t === 'bigint') {{
-                return {{ result: r.toString(), type: 'bigint' }};
+                return __mcp_payload({{ result: r.toString(), type: 'bigint' }});
             }}
             if (t === 'number' && (!Number.isFinite(r) || Object.is(r, -0))) {{
                 const special = Number.isNaN(r) ? 'NaN'
                     : r === Infinity ? 'Infinity'
                     : r === -Infinity ? '-Infinity' : '-0';
-                return {{ result: special, type: 'number', number_special: special }};
+                return __mcp_payload({{ result: special, type: 'number', number_special: special }});
             }}
             if (t === 'object' || t === 'function') {{
                 try {{
-                    return {{ result: JSON.parse(JSON.stringify(r)), type: t }};
+                    return __mcp_payload({{ result: JSON.parse(JSON.stringify(r)), type: t }});
                 }} catch(e) {{
-                    return {{ result: String(r), type: t, serialization_warning: e.message }};
+                    return __mcp_payload({{ result: String(r), type: t, serialization_warning: e.message }});
                 }}
             }}
-            return {{ result: r, type: t }};
+            return __mcp_payload({{ result: r, type: t }});
         }} catch(e) {{
-            return {{ error: e && e.message ? e.message : String(e), type: 'error' }};
+            return __mcp_payload({{ error: e && e.message ? e.message : String(e), type: 'error' }});
         }}
     """
 
@@ -128,6 +179,7 @@ async def evaluate_js(
     output_file: str | None = None,
     output_encoding: str = "utf8",
     overwrite: bool = False,
+    measure_realm: bool = True,
 ) -> dict:
     """Execute an arbitrary JavaScript expression in the page context and return the result.
 
@@ -139,6 +191,20 @@ async def evaluate_js(
     code-unit-preserving transport.
     json_ascii returns explicit JSON text before transport/cleaning, preserving
     JSON string code units. Evaluation is never replayed after a failure.
+
+    Realm diagnostics: the isolated world cannot see globals defined by page
+    scripts; only world="main" (Camoufox native ``mw:`` channel, or the
+    wrappedJSObject fallback) does. When ``measure_realm=True`` (default),
+    every response carries ``realm`` with ``global_count`` measured in the
+    execution context at entry via ``Object.getOwnPropertyNames(window).length``
+    before the caller expression runs. Note that Firefox's DOM ``Window`` in
+    ``world="main"`` exposes ~900+ standard WebIDL interface constructors even
+    on ``about:blank``, whereas Playwright's isolated Juggler Sandbox exposes
+    ~76 ECMAScript built-ins — so ``has_page_globals`` (``global_count >= 300``)
+    is a realm heuristic distinguishing the DOM Window main realm from an
+    isolated sandbox, not proof that site scripts attached custom globals. On
+    stealth-sensitive pages that hook ``Object.getOwnPropertyNames`` in the main
+    world, pass ``measure_realm=False`` to skip ``window`` enumeration entirely.
 
     Args:
         expression: JavaScript expression. Must be a single expression, not
@@ -175,6 +241,13 @@ async def evaluate_js(
           world       - selected execution world
           frame       - selected frame's current snapshot metadata
           execution_backend - isolated, Camoufox native, or wrappedJSObject
+          realm       - {world, global_count, has_page_globals} measured in the
+                        execution context at entry; None when unavailable
+                        (isolated worlds expose no page-defined globals, so a
+                        site global is visible only through realm.global_count
+                        in world="main"). global_count is an int; has_page_globals
+                        is the global_count >= 300 heuristic
+          realm_error - (only when realm is None) why no measurement was available
           warnings    - list of applied cleanups, if any
           hint        - (error only) friendly fix suggestion or None
     """
@@ -186,9 +259,51 @@ async def evaluate_js(
     frame_info: dict | None = None
     js_value_type: str | None = None
     number_special_value: str | None = None
+    realm_info: dict | None = None
+    realm_error: str | None = (
+        "realm diagnostics disabled by measure_realm=False"
+        if not measure_realm
+        else "realm diagnostics were not collected: evaluation never reached the page"
+    )
+
+    def _extract_realm(raw: object) -> None:
+        """Read the realm measurement carried by the evaluator payload.
+
+        Never derives a count it was not given: an absent or non-integer value
+        is reported as unavailable instead of being guessed.
+        """
+        nonlocal realm_info, realm_error
+        if not measure_realm:
+            realm_info = None
+            realm_error = "realm diagnostics disabled by measure_realm=False"
+            return
+        if not isinstance(raw, dict):
+            realm_error = (
+                "realm diagnostics unavailable: the evaluation transport returned "
+                "a non-object payload"
+            )
+            return
+        count = raw.get("realm_global_count")
+        probe_error = raw.get("realm_probe_error")
+        if isinstance(count, bool) or not isinstance(count, int):
+            detail = f" ({probe_error})" if isinstance(probe_error, str) and probe_error else ""
+            realm_error = (
+                "realm diagnostics unavailable: the evaluator returned no "
+                f"global_count{detail}"
+            )
+            return
+        realm_info = {
+            "world": world,
+            "global_count": count,
+            "has_page_globals": count >= REALM_GLOBAL_COUNT_THRESHOLD,
+        }
+        realm_error = None
 
     def _decorate(response: dict) -> dict:
         response["world"] = world
+        response["realm"] = realm_info
+        if realm_info is None and realm_error:
+            response["realm_error"] = realm_error
         if frame_info is not None:
             response["frame"] = frame_info
         if execution_backend is not None:
@@ -284,13 +399,21 @@ async def evaluate_js(
             # New approach: check typeof first, only JSON-roundtrip for object/array.
             raw, execution_backend, execution_warning = await evaluate_in_world(
                 target,
-                _build_evaluate_script(expression, await_promise, world, result_format),
+                _build_evaluate_script(
+                    expression,
+                    await_promise,
+                    world,
+                    result_format,
+                    measure_realm=measure_realm,
+                ),
                 world,
             )
         except Exception as e:
             return _decorate(_build_error_response(
                 str(e) + " (expression was not replayed; inspect state before retrying)"
             ))
+
+        _extract_realm(raw)
 
         if isinstance(raw, dict) and "error" in raw:
             return _decorate(_build_error_response(raw["error"]))

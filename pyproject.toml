@@ -1,6 +1,6 @@
 [project]
 name = "camoufox-reverse-mcp"
-version = "1.13.1"
+version = "1.14.0"
 description = "Anti-detection browser MCP server for JavaScript reverse engineering"
 requires-python = ">=3.10"
 license = {text = "MIT"}
@@ -9,6 +9,11 @@ dependencies = [
     "camoufox[geoip]>=0.4.0,<0.6",
     "playwright>=1.40.0",
     "esprima>=4.0.1",
+]
+
+[project.optional-dependencies]
+impersonate = [
+    "curl_cffi>=0.7.0",
 ]
 
 [project.scripts]
