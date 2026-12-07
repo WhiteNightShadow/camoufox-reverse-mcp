@@ -19,10 +19,12 @@ from ..property_trace import (
     cleanup_traces,
     cleanup_values,
     filter_events,
+    filter_events_by_script_url,
     list_control_files,
     list_session_files,
     load_events,
     read_control_status,
+    script_attribution,
     set_trace_state,
     sort_events,
 )
@@ -64,6 +66,7 @@ async def _trace_property_access_impl(
     limit: int = 1000,
     bucket_ms: int = 500,
     collect_values: bool = False,
+    script_url_pattern: str | None = None,
 ) -> dict:
     """Native Gecko DOM/Web API access tracing without page-object rewriting.
 
@@ -99,10 +102,39 @@ async def _trace_property_access_impl(
         collect_values: Compatibility name for an after-the-fact safe JS snapshot.
             It is not the value at event time; sensitive or side-effectful paths
             are skipped and reported separately.
+        script_url_pattern: Keep only events attributed to a matching page
+            script. Same semantics as instrumentation's ``url_pattern``: a
+            pattern containing ``*`` is a Playwright-style glob (``*`` stops at
+            ``/``, ``**`` crosses it), anything else is a substring match.
+            LOOK AT ``script_filter`` BEFORE TRUSTING THE RESULT: the native
+            PropertyTracer in current builds records no page-script source at
+            all (its ``s`` field is a native injection-site id such as
+            ``document.cookie.set@dom/base/Document.cpp``), so the filter cannot
+            be applied. In that case ``script_filter.applied`` is False,
+            ``script_filter.note`` says so, and the events are returned
+            UNFILTERED rather than emptied — an unavailable filter must never
+            look like "nothing matched". When a build does emit a script source
+            key, filtering applies and each sequence/search event carries
+            ``script_url``.
+
+    Limitations:
+        Script-source attribution is unavailable in the current build (see
+        ``script_url_pattern``); use ``search_query``/``filter_site`` for
+        site-level narrowing, or ``instrumentation``/``rdp_debugger`` when the
+        originating script URL has to be known.
 
     Returns:
         summary mode: {mode, duration_s, total_events, unique_properties, by_property, by_object}
             If collect_values=True, adds "values" dict: {property_path: value_or_filepath}
+        sequence/search mode additionally puts "script_url" on every event the
+            engine attributed to a page script (the key is absent, never faked,
+            when the engine reports no source).
+        every mode also carries
+            script_filter: {applied: bool, pattern: str|None, note: str|None}
+                applied is True only when the pattern was actually enforced on
+                engine-provided script sources; note explains an ignored filter.
+            coverage.script_attribution: {available: bool, keys: list[str], note}
+                which script-source keys these events carried at all.
         timeline mode: {mode, duration_s, bucket_ms, buckets}
         sequence mode: {mode, total_events, returned, truncated, events}
     """
@@ -122,6 +154,8 @@ async def _trace_property_access_impl(
         return {"mode": "error", "reason": "bucket_ms must be between 1 and 60000"}
     if filter_kind and filter_kind.lower() not in {"get", "set", "call"}:
         return {"mode": "error", "reason": "filter_kind must be get, set, or call"}
+    if script_url_pattern is not None and not isinstance(script_url_pattern, str):
+        return {"mode": "error", "reason": "script_url_pattern must be a string"}
 
     trace_base = getattr(browser_manager, "_trace_base_dir", None)
     if browser_manager.browser is None or trace_base is None:
@@ -345,12 +379,25 @@ async def _trace_property_access_impl(
         or total_trace_bytes > loaded_bytes_budget
     )
 
+    # Script-source filtering is decided by what the engine actually recorded,
+    # never by what the caller asked for. A build that emits no script source
+    # reports applied=False and keeps the unfiltered event set.
+    script_pattern = (script_url_pattern or "").strip() or None
+    attribution = script_attribution(events)
+    script_filter: dict = {"applied": False, "pattern": script_pattern, "note": None}
+    if script_pattern is not None:
+        if attribution["available"]:
+            script_filter["applied"] = True
+        else:
+            script_filter["note"] = attribution["note"]
+
     coverage = {
         "scope": "fingerprint-native",
         "hook_count": runtime.get("property_trace_hooks", 75),
         "protocol": runtime.get("property_trace_protocol", 1),
         "features": runtime.get("property_trace_features", []),
         "negative_result_is_conclusive": False,
+        "script_attribution": attribution,
     }
     if not events:
         return {
@@ -361,6 +408,7 @@ async def _trace_property_access_impl(
             "possibly_capped": False,
             "input_truncated": input_truncated,
             "coverage": coverage,
+            "script_filter": script_filter,
         }
 
     if measured_duration is None:
@@ -377,6 +425,8 @@ async def _trace_property_access_impl(
         filter_kind,
         filter_site,
     )
+    if script_filter["applied"]:
+        events = filter_events_by_script_url(events, script_pattern)
 
     if mode == "summary":
         result = build_summary(events, measured_duration)
@@ -414,6 +464,7 @@ async def _trace_property_access_impl(
     result["loaded_byte_limit"] = MAX_LOADED_BYTES
     result["possibly_capped"] = any(count >= max_events for count in file_counts.values())
     result["coverage"] = coverage
+    result["script_filter"] = script_filter
 
     return result
 
@@ -430,6 +481,7 @@ async def trace_property_access(
     limit: int = 1000,
     bucket_ms: int = 500,
     collect_values: bool = False,
+    script_url_pattern: str | None = None,
 ) -> dict:
     """Control/query the current Gecko native PropertyTracer run.
 
@@ -437,6 +489,13 @@ async def trace_property_access(
     use summary, timeline, sequence, or search views and optional object, kind,
     site, and keyword filters. collect_values is a safe post-trace snapshot,
     not an event-time value capture.
+
+    script_url_pattern filters by page-script source with instrumentation's
+    url_pattern semantics (contains ``*`` = glob, otherwise substring). The
+    current native build records no page-script source, so read
+    ``script_filter``: when ``applied`` is False the pattern was ignored and the
+    events are unfiltered, with ``note`` explaining why — that is not "nothing
+    matched". See ``_trace_property_access_impl`` for the full contract.
     """
     lock = browser_manager._trace_action_lock
     async with lock:
@@ -460,6 +519,7 @@ async def trace_property_access(
                 limit=limit,
                 bucket_ms=bucket_ms,
                 collect_values=collect_values,
+                script_url_pattern=script_url_pattern,
             )
         except asyncio.CancelledError:
             trace_base = getattr(browser_manager, "_trace_base_dir", None)

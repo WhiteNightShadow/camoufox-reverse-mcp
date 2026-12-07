@@ -22,6 +22,44 @@ from ..server import mcp, browser_manager
 from ..utils.worlds import evaluate_in_world
 
 
+def _query_param_summary(raw_url: str) -> tuple[dict[str, str], dict[str, int]]:
+    """Split a request URL's query into complete keys with preview-capped values.
+
+    Keys are never truncated: parameter triage needs every key name, even when
+    the request URL is far longer than the URL preview budget. Values follow the
+    same ``URL_PREVIEW_CHARS`` budget as the ``url`` preview and are marked with
+    ``…`` when cut.
+
+    Duplicate keys keep the last value (matching most server-side parsers) and
+    the repeat count is reported separately, so ``fp=1&fp=2`` is visibly
+    repeated instead of silently collapsed.
+    """
+    try:
+        # Normalise first: a lone surrogate in the raw URL would otherwise reach
+        # the parsed values and break a caller's json.dumps/encode later.
+        raw_url = normalize_url_text(raw_url)
+        query = urlsplit(raw_url).query
+        if not query:
+            return {}, {}
+        pairs = parse_qsl(query, keep_blank_values=True)
+    except Exception:
+        return {}, {}
+    params: dict[str, str] = {}
+    counts: dict[str, int] = {}
+    for key, value in pairs:
+        counts[key] = counts.get(key, 0) + 1
+        params[key] = (
+            value[:URL_PREVIEW_CHARS] + "…" if len(value) > URL_PREVIEW_CHARS else value
+        )
+    multi = {key: count for key, count in counts.items() if count > 1}
+    return params, multi
+
+
+def _session_epoch() -> int:
+    """Current browser session epoch (0 before the first successful launch)."""
+    return int(getattr(browser_manager, "session_epoch", 0) or 0)
+
+
 @mcp.tool()
 async def network_capture(
     action: str,
@@ -91,6 +129,7 @@ async def list_network_requests(
     status_code: int | None = None,
     limit: int | None = None,
     after_id: int | None = None,
+    full_url: bool = False,
 ) -> list[dict]:
     """List captured network requests with optional filters.
 
@@ -103,6 +142,8 @@ async def list_network_requests(
         limit: Optional page size (1..2000); omitted preserves the full list.
         after_id: Return IDs greater than this cursor, in capture order.
             Check network_capture(status).dropped_requests for lost history.
+        full_url: Return the complete ``url`` instead of the preview
+            (``url_truncated`` is then False). Costs tokens on long signed URLs.
 
     Returns:
         List of request summaries. Legacy size is retained body characters;
@@ -112,8 +153,24 @@ async def list_network_requests(
         ``url`` is a preview capped at URL_PREVIEW_CHARS (200). When it is cut,
         the value ends with "…" and ``url_truncated`` is True while
         ``url_length`` reports the real length. Never read a query parameter,
-        signature or token out of a truncated preview: call
-        get_network_request(request_id=...) for the complete URL first.
+        signature or token out of a truncated preview: read ``query_params``
+        (below), or call get_network_request(request_id=...) for the complete URL.
+
+        ``query_params`` (dict[str, str]) is the parsed query of the request
+        URL, so parameter triage no longer needs the full URL: every key is
+        complete even when ``url`` is cut, and values keep the same
+        URL_PREVIEW_CHARS budget with a trailing "…" when shortened. A URL
+        without a query yields ``{}`` (never None). Inspect keys here, then ask
+        for the exact value with get_network_request().
+
+        ``query_param_multi`` (dict[str, int]) reports only keys that appear
+        more than once (e.g. ``{"fp": 2}``); ``query_params`` keeps the last
+        value for those keys. Empty dict when no key repeats.
+
+        ``session_epoch`` (int) appears on every summary and is the browser
+        session the entry belongs to: evidence from different epochs must not
+        be mixed (ids and buffers are reset by relaunch). Entries inside one
+        response always carry the same value.
     """
     try:
         if limit is not None and not 1 <= limit <= 2000:
@@ -139,13 +196,17 @@ async def list_network_requests(
 
         if limit is not None:
             reqs = reqs[:limit]
+        epoch = _session_epoch()
         summaries = []
         for r in reqs:
             body_size = len(r["response_body"]) if r.get("response_body") else 0
-            url_meta = url_preview_fields(r.get("url"), limit=URL_PREVIEW_CHARS)
+            url_meta = url_preview_fields(r.get("url"), limit=URL_PREVIEW_CHARS, full_url=full_url)
+            query_params, query_param_multi = _query_param_summary(r.get("url"))
             summaries.append({
                 "id": r.get("id"),
                 **url_meta,
+                "query_params": query_params,
+                "query_param_multi": query_param_multi,
                 "method": r.get("method"),
                 "status": r.get("status"), "type": r.get("resource_type"),
                 "ms": r.get("duration"), "size": body_size,
@@ -156,6 +217,7 @@ async def list_network_requests(
                 "state": r.get("state"), "body_state": r.get("body_state"),
                 "failure": r.get("failure"),
                 "body_truncated": r.get("response_body_capture_truncated", False),
+                "session_epoch": epoch,
             })
         return summaries
     except Exception as e:
@@ -179,12 +241,17 @@ async def get_network_request(
 
     Returns:
         dict with request and response details.
+
+        ``session_epoch`` (int) is the browser session this entry belongs to.
+        Evidence from different epochs must not be mixed: a relaunch resets ids
+        and buffers, so an id read in an earlier epoch may not resolve later.
     """
     try:
         for r in browser_manager._network_requests:
             if r["id"] == request_id:
                 result = dict(r)
                 result["response_body_size_unit"] = "characters"
+                result["session_epoch"] = _session_epoch()
                 if not include_body:
                     body = result.pop("response_body", None)
                     result["response_body_available"] = body is not None
@@ -210,7 +277,8 @@ async def get_network_request(
                     result.pop("request_headers", None)
                     result.pop("response_headers", None)
                 return result
-        return {"error": f"Request ID {request_id} not found"}
+        return {"error": f"Request ID {request_id} not found",
+                "session_epoch": _session_epoch()}
     except Exception as e:
         return {"error": str(e)}
 

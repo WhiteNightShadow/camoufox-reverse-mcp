@@ -27,15 +27,21 @@ async def cookies(
 
     Args:
         action:
-          "get"    — return cookies (optionally filtered by url, domain, and/or name)
-          "header" — build a ready-to-use ``Cookie:`` header value (deduplicated by name)
-          "set"    — set cookies (requires cookies_list: [{name, value, domain, ...}])
-          "delete" — delete cookies (filter by name and/or domain; no filter = clear all)
-        domain: Host or parent domain for get/header/delete (boundary match, includes subdomains).
-            With name, both filters must match. No filters on delete clears all cookies.
+          "get"     — return cookies (optionally filtered by url, domain, and/or name)
+          "summary" — describe cookies without their values: one row per cookie with
+                      name, value length, domain, path, httpOnly, secure and seconds
+                      to expiry. The value itself (and any hash of it) is never
+                      returned; use it to see the shape of a jar before deciding
+                      whether "header" may be materialised.
+          "header"  — build a ready-to-use ``Cookie:`` header value (deduplicated by name)
+          "set"     — set cookies (requires cookies_list: [{name, value, domain, ...}])
+          "delete"  — delete cookies (filter by name and/or domain; no filter = clear all)
+        domain: Host or parent domain for get/summary/header/delete (boundary match,
+            includes subdomains). With name, both filters must match. No filters on
+            delete clears all cookies.
         cookies_list: List of cookie dicts for "set".
-        name: Optional exact cookie name filter for get/header/delete.
-        url: Optional request URL for get/header so Playwright applies RFC 6265
+        name: Optional exact cookie name filter for get/summary/header/delete.
+        url: Optional request URL for get/summary/header so Playwright applies RFC 6265
             domain, path, Secure, and expiry matching. When action="header" is called
             without url or domain on an http(s) page, defaults to the active page URL.
         output_file: For action="header", write the Cookie header to this file (mode 0600)
@@ -44,6 +50,11 @@ async def cookies(
 
     Returns:
         For "get": list of cookie dicts.
+        For "summary": {"action": "summary", "count": N, "cookies": [
+            {"name", "length", "domain", "path", "httpOnly", "secure", "expires_in"}]}
+            where "length" is the value's character length and "expires_in" is whole
+            seconds until expiry (``None`` for a session cookie, negative once expired).
+            Filter semantics are identical to "get".
         For "header": {"action", "count", "names", "header", "domain", "url"}
             plus "output": {path, bytes, sha256, ...} (with "header": None) when output_file is used.
         For "set"/"delete": dict with status and count.
@@ -64,6 +75,17 @@ async def cookies(
             if name:
                 all_cookies = [c for c in all_cookies if c.get("name") == name]
             return all_cookies
+
+        elif action == "summary":
+            # Same selection pipeline as "get" so filters mean exactly the same thing.
+            all_cookies = await (ctx.cookies([url]) if url else ctx.cookies())
+            if domain:
+                all_cookies = [c for c in all_cookies if domain_matches(c.get("domain", ""), domain)]
+            if name:
+                all_cookies = [c for c in all_cookies if c.get("name") == name]
+            now = time.time()
+            rows = [summarize_cookie(c, now) for c in all_cookies]
+            return {"action": "summary", "count": len(rows), "cookies": rows}
 
         elif action == "header":
             effective_url = url
@@ -138,7 +160,7 @@ async def cookies(
             return {"status": "deleted", "count": len(selected)}
 
         else:
-            return {"error": f"unknown action: {action}. Use get/header/set/delete"}
+            return {"error": f"unknown action: {action}. Use get/summary/header/set/delete"}
     except Exception as e:
         return {"error": str(e)}
 
@@ -224,6 +246,35 @@ async def import_state(state_path: str) -> dict:
         return {"status": "imported", "context": ctx_name, "path": state_path}
     except Exception as e:
         return {"error": str(e)}
+
+
+def summarize_cookie(cookie: dict, now: float | None = None) -> dict:
+    """Describe one cookie without exposing (or hashing) its value.
+
+    ``length`` is the value's character length. ``expires_in`` is whole seconds
+    until expiry: ``None`` for a session cookie (Playwright reports ``expires``
+    as -1, and non-positive values mean "no stored expiry"), negative once the
+    cookie is already past its expiry time.
+    """
+    now = time.time() if now is None else now
+    raw_value = cookie.get("value")
+    length = 0 if raw_value is None else len(str(raw_value))
+    expires = cookie.get("expires")
+    if isinstance(expires, bool) or not isinstance(expires, (int, float)):
+        expires_in: int | None = None
+    elif expires <= 0:
+        expires_in = None  # session cookie / no stored expiry
+    else:
+        expires_in = int(expires - now)  # negative when already expired
+    return {
+        "name": cookie.get("name"),
+        "length": length,
+        "domain": cookie.get("domain"),
+        "path": cookie.get("path") or "/",
+        "httpOnly": bool(cookie.get("httpOnly")),
+        "secure": bool(cookie.get("secure")),
+        "expires_in": expires_in,
+    }
 
 
 def build_cookie_header(cookies: list[dict]) -> tuple[str, list[dict]]:

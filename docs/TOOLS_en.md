@@ -2,7 +2,7 @@
 
 [中文](TOOLS.md) | [English](TOOLS_en.md)
 
-43 tools in 10 groups. See the [README](../README_en.md) for installation and server options.
+44 tools in 10 groups. See the [README](../README_en.md) for installation and server options.
 
 - [Available Tools](#available-tools-43)
 - [Usage Scenarios](#usage-scenarios)
@@ -56,6 +56,7 @@
 | `intercept_request` | Intercept requests: log / block / modify / mock / stop. `mock_response` takes `body` (inline text) or `body_file` (regular UTF-8 file <= 10 MiB, relative paths resolve against the server working directory, re-read per request in a worker thread; mutually exclusive — fulfilled responses are readable by page scripts, so never point `body_file` at credentials or private local files) |
 | `export_network_capture` | Export a versioned JSON snapshot; masks header and query values and omits bodies by default, never overwrites a file |
 | `compare_network_requests` | Compare 2 to 10 captured requests without sending requests or launching a browser |
+| `replay_request` | Replay one captured request with edited query params / headers / cookie; returns `http`, `bytes`, `business_code`, `class` (accepted / empty_body / biz_error / transport_error / not_sent). Sends and classifies only — it does not decide which parameter is required |
 | `save_response_body` | Save captured response bytes (JS / WASM / JSON / binary) without refetching, never overwrites a file |
 
 ### JSVMP Reverse Analysis
@@ -139,7 +140,7 @@ instrumentation(
 ### Cookies & Storage
 | Tool | Description |
 |------|-------------|
-| `cookies(action)` | Cookie management: `get` / `header` (RFC 6265-scoped `Cookie` header export by `url`/`domain`, with `0600` `output_file` persistence and redacted inline header) / `set` / `delete` |
+| `cookies(action)` | Cookie management: `get` / `summary` (read-only shape: name, value length, domain, path, httpOnly, secure, expires_in — never the value) / `header` (RFC 6265-scoped `Cookie` header export by `url`/`domain`, with `0600` `output_file` persistence and redacted inline header) / `set` / `delete` |
 | `get_storage` | Get localStorage / sessionStorage |
 | `export_state` / `import_state` | Save / restore full browser state |
 

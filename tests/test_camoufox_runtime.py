@@ -417,7 +417,9 @@ async def test_launch_browser_tool_forwards_browser_version(monkeypatch):
         browser_version="official/beta.28",
     )
 
-    assert result == {"status": "launched"}
+    # launch_browser also reports the live capture state and the session epoch,
+    # so only the fake launch's own contract is asserted here.
+    assert result["status"] == "launched"
     assert captured["browser_version"] == "official/beta.28"
 
 

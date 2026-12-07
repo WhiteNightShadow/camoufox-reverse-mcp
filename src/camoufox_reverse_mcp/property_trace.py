@@ -20,6 +20,23 @@ DEFAULT_TRACED_OBJECTS = [
     "HTMLCanvasElement", "WebGLRenderingContext", "AudioContext",
 ]
 
+#: Event keys that could name the page script a hit came from. The native
+#: PropertyTracer the current reverse build ships emits none of them: ``s`` is a
+#: native injection-site id (``document.cookie.set@dom/base/Document.cpp``),
+#: which is a browser source file, not a page script, so it is deliberately not
+#: listed here. When a build starts emitting one of these keys, per-event script
+#: attribution and ``script_url_pattern`` filtering light up automatically.
+SCRIPT_URL_EVENT_KEYS = (
+    "script_url", "scriptUrl", "scriptURL",
+    "source_url", "sourceUrl", "filename", "fileName",
+)
+
+#: Reported verbatim when a caller asks for script filtering on a build whose
+#: events carry no script source at all.
+SCRIPT_ATTRIBUTION_UNAVAILABLE_NOTE = (
+    "script attribution unavailable in this build; filter ignored"
+)
+
 
 def _base_dir(base_dir: Path | str | None = None) -> Path:
     return Path(base_dir).expanduser().resolve() if base_dir else CACHE_DIR
@@ -602,21 +619,27 @@ def build_timeline(events: list[dict], duration_s: int, bucket_ms: int) -> dict:
 def build_sequence(events: list[dict], limit: int) -> dict:
     truncated = len(events) > limit
     shown = events[:limit]
+    rows = []
+    for i, e in enumerate(shown):
+        row = {"idx": i, "ms": _event_ms(e),
+               "us": e.get("u"), "wall_us": e.get("w"),
+               "seq": e.get("q"), "pid": e.get("_pid"),
+               "session": e.get("_session"), "site": e.get("s"),
+               "path": f"{e.get('o', '')}.{e.get('p', '')}",
+               "kind": {0: "get", 1: "set", 2: "call"}.get(e.get("k", 0), "?"),
+               "v": e.get("v", "")}
+        # Only echoed when the engine actually reported a script source: an
+        # absent value is left out instead of being invented as None.
+        script_url = script_url_of_event(e)
+        if script_url is not None:
+            row["script_url"] = script_url
+        rows.append(row)
     return {
         "mode": "sequence",
         "total_events": len(events),
         "returned": len(shown),
         "truncated": truncated,
-        "events": [
-            {"idx": i, "ms": _event_ms(e),
-             "us": e.get("u"), "wall_us": e.get("w"),
-             "seq": e.get("q"), "pid": e.get("_pid"),
-             "session": e.get("_session"), "site": e.get("s"),
-             "path": f"{e.get('o', '')}.{e.get('p', '')}",
-             "kind": {0: "get", 1: "set", 2: "call"}.get(e.get("k", 0), "?"),
-             "v": e.get("v", "")}
-            for i, e in enumerate(shown)
-        ],
+        "events": rows,
     }
 
 
@@ -647,3 +670,62 @@ def filter_events(
         q = filter_site.lower()
         events = [e for e in events if q in str(e.get("s", "")).lower()]
     return events
+
+
+# ====================== Script-source attribution ======================
+
+def script_url_of_event(event: dict) -> str | None:
+    """Return the page-script URL this event carries, if any."""
+    for key in SCRIPT_URL_EVENT_KEYS:
+        value = event.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def script_attribution_keys(events: list[dict]) -> list[str]:
+    """Which script-source keys these events actually carry (empty = none)."""
+    found: list[str] = []
+    for event in events:
+        for key in SCRIPT_URL_EVENT_KEYS:
+            if key in found:
+                continue
+            value = event.get(key)
+            if isinstance(value, str) and value:
+                found.append(key)
+        if len(found) == len(SCRIPT_URL_EVENT_KEYS):
+            break
+    return found
+
+
+def script_attribution(events: list[dict]) -> dict:
+    """Describe whether this event set can be filtered by script source at all."""
+    keys = script_attribution_keys(events)
+    return {
+        "available": bool(keys),
+        "keys": keys,
+        "note": None if keys else SCRIPT_ATTRIBUTION_UNAVAILABLE_NOTE,
+    }
+
+
+def matches_script_url(pattern: str, url: str | None) -> bool:
+    """Match one script URL with the same semantics as instrumentation.
+
+    A pattern containing ``*`` is a Playwright-style glob (``*`` stops at ``/``,
+    ``**`` crosses it); any other pattern is a plain substring match. An empty
+    pattern matches everything; a missing URL never matches.
+    """
+    if not pattern:
+        return True
+    if not isinstance(url, str) or not url:
+        return False
+    if "*" in pattern:
+        from .debugger_rdp_tools import glob_match
+
+        return glob_match(pattern, url)
+    return pattern in url
+
+
+def filter_events_by_script_url(events: list[dict], pattern: str) -> list[dict]:
+    """Keep only events whose engine-reported script URL matches ``pattern``."""
+    return [e for e in events if matches_script_url(pattern, script_url_of_event(e))]

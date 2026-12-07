@@ -227,11 +227,16 @@ def normalize_url_text(raw_url: Any) -> str:
     return clean_url
 
 
-def url_preview_fields(raw_url: Any, limit: int = URL_PREVIEW_CHARS) -> dict[str, Any]:
-    """Bounded URL preview plus truncation metadata for request summaries."""
+def url_preview_fields(raw_url: Any, limit: int = URL_PREVIEW_CHARS, full_url: bool = False) -> dict[str, Any]:
+    """Bounded URL preview plus truncation metadata for request summaries.
+
+    ``full_url=True`` reports the complete clean URL and ``url_truncated=False``;
+    ``url_length`` always describes the complete URL, so a preview and the opt-in
+    full value stay comparable.
+    """
     clean_url = normalize_url_text(raw_url)
     limit = max(0, int(limit))
-    truncated = len(clean_url) > limit
+    truncated = not full_url and len(clean_url) > limit
     return {
         "url": clean_url[:limit] + "…" if truncated else clean_url,
         "url_truncated": truncated,

@@ -15,6 +15,36 @@ from ..utils.worlds import native_main_world_available
 _PRE_INJECT_REGISTER_TIMEOUT = 10.0
 
 
+def _session_epoch() -> int:
+    """Current browser session epoch (0 before the first successful launch)."""
+    return int(getattr(browser_manager, "session_epoch", 0) or 0)
+
+
+def _capture_state() -> dict:
+    """Real capture-buffer state, from the same source as network_capture(status).
+
+    Read at call time, not from the ``capturing`` flag alone: after a relaunch
+    the flag can look live while the buffer is empty, which used to make "the
+    request never happened" indistinguishable from "nothing is buffered yet".
+    """
+    try:
+        status = browser_manager.capture_status()
+        return {
+            "capture_active": bool(status.get("active", False)),
+            "capture_pattern": status.get("pattern"),
+            "buffer_size": int(status.get("buffer_size") or 0),
+        }
+    except Exception:
+        return {"capture_active": False, "capture_pattern": None, "buffer_size": 0}
+
+
+def _with_session_state(result: dict) -> dict:
+    """Attach the live capture state and the evidence epoch to a tool result."""
+    result.update(_capture_state())
+    result.setdefault("session_epoch", _session_epoch())
+    return result
+
+
 @mcp.tool()
 async def launch_browser(
     headless: bool | None = None,
@@ -73,7 +103,13 @@ async def launch_browser(
             mode does). close_browser() will only disconnect; the server keeps running.
 
     Returns:
-        dict with status, config, and page list.
+        dict with status, config, and page list, plus the live capture state
+        (``capture_active`` bool, ``capture_pattern`` str|None, ``buffer_size``
+        int) read from the same source as network_capture(action="status"), so
+        a relaunch that leaves the buffer empty is visible immediately instead
+        of looking like "the request never happened". ``session_epoch`` (int)
+        identifies this browser session; evidence from different epochs must
+        not be mixed.
     """
     try:
         if ws_endpoint:
@@ -83,7 +119,7 @@ async def launch_browser(
                 result.setdefault("warnings", []).append(
                     "A browser is already active. Call close_browser() before attaching."
                 )
-            return result
+            return _with_session_state(result)
 
         config = {
             "enable_trace": enable_trace,
@@ -120,7 +156,7 @@ async def launch_browser(
                     "Call reset_browser_state() or close_browser() + launch_browser()."
                 )
 
-        return result
+        return _with_session_state(result)
     except Exception as e:
         return {"error": str(e)}
 
@@ -172,7 +208,12 @@ async def navigate(
 
     Returns:
         dict with url, title, initial_status, final_status, redirect_chain,
-        hooks_injected, reloaded, warnings.
+        hooks_injected, reloaded, warnings, plus the live capture state
+        (``capture_active`` bool, ``capture_pattern`` str|None, ``buffer_size``
+        int) read from the same source as network_capture(action="status") —
+        after clear_network_capture=True this is the post-clear buffer, which is
+        the state comparisons must use. ``session_epoch`` (int) identifies the
+        browser session; evidence from different epochs must not be mixed.
     """
     try:
         page = await browser_manager.get_active_page()
@@ -220,9 +261,9 @@ async def navigate(
                 # goto logs often contain "waiting until load" even for refused
                 # connections. Preserve the original transport error rather than
                 # masking it with a failed readyState probe on an error page.
-                return {"error": str(e), "phase": "goto", "requested_url": url,
+                return _with_session_state({"error": str(e), "phase": "goto", "requested_url": url,
                         "current_url": page.url,
-                        "guidance": "Inspect captured document failures and current page state; no automatic navigation replay was attempted."}
+                        "guidance": "Inspect captured document failures and current page state; no automatic navigation replay was attempted."})
         initial_status = resp.status if resp else None
 
         reloaded = False
@@ -246,7 +287,7 @@ async def navigate(
                     final_status = r["status"]
                     break
 
-        return {
+        return _with_session_state({
             "url": page.url, "title": await page.title(),
             "initial_status": initial_status,
             "final_status": final_status if final_status is not None else initial_status,
@@ -254,7 +295,7 @@ async def navigate(
             "hooks_injected": hooks_injected, "reloaded": reloaded,
             "navigation_timed_out": navigation_timed_out,
             "warnings": warnings if warnings else None,
-        }
+        })
     except Exception as e:
         return {"error": str(e)}
 

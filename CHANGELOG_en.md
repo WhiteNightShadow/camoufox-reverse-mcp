@@ -4,6 +4,16 @@
 
 Full notes for v1.1.1 and later are in [docs/releases](docs/releases) (Chinese). Packages are on [Releases](https://github.com/WhiteNightShadow/camoufox-reverse-mcp/releases).
 
+## Unreleased
+
+- `cookies` gains `action="summary"`: returns the shape of the jar only (`name`, value `length`, `domain`, `path`, `httpOnly`, `secure`, `expires_in`) — never the value and never a hash of it
+- New `replay_request`: replays one captured request with edited query params / headers / cookie, and reports `http`, `bytes`, `content_type`, `business_code`, `class` (`not_sent` → `transport_error` → `empty_body` → `biz_error` → `accepted`) plus `session_epoch`. It sends and classifies only; deciding which parameter is required stays with the caller. Bodies and POST data are not replayed
+- `list_network_requests` gains `query_params` (complete keys, values capped at 200 chars), `query_param_multi` (keys repeated more than once) and `full_url=True`; the preview no longer hides which parameters exist
+- `launch_browser` / `navigate` now report the real capture state (`capture_active`, `capture_pattern`, `buffer_size`) from the same source as `network_capture(action="status")`
+- New `session_epoch`: incremented on every successful launch/attach; returned by `launch_browser`, `navigate`, `list_network_requests` (per summary) and `get_network_request`. Evidence from different epochs must not be mixed
+- `evaluate_js` returns `realm` (`{world, global_count, has_page_globals}`), measured inside the same single evaluation; `has_page_globals` is a heuristic (threshold 300), not a proof
+- `trace_property_access` accepts `script_url_pattern` and returns `script_filter` + `coverage.script_attribution`. The current engine exposes no script-origin field, so `applied` stays `false` with a note and events are returned unfiltered rather than silently emptied
+
 ## v1.13.1 (2026-11-25) — `list_network_requests` no longer truncates URLs silently
 
 - `list_network_requests` (and `wait_for(mode="request"|"auto")` request summaries) previously hard-cut `url` with `[:200]` without any marker: a long URL lost its query tail while still reading like a complete URL, making existing parameters or signatures look absent. Truncated previews now end with `…` and expose `url_truncated` (bool) plus `url_length` (real character length), mirroring `body_truncated`, with surrogate-safe normalization and missing-`url` handling
