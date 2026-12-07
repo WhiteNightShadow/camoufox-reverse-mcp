@@ -2,7 +2,7 @@
 
 [中文](TOOLS.md) | [English](TOOLS_en.md)
 
-共 43 个工具，按用途分 10 类。安装方式和启动参数见 [README](../README.md)。
+共 44 个工具，按用途分 10 类。安装方式和启动参数见 [README](../README.md)。
 
 - [可用工具一览](#可用工具一览)
 - [使用场景示例](#使用场景示例)
@@ -57,6 +57,7 @@
 | `export_network_capture` | 导出带版本号的 JSON 快照；默认掩码请求头和查询参数、不含 body，不覆盖已有文件 |
 | `compare_network_requests` | 对比 2 到 10 个已捕获的请求，不发请求，也不需要启动浏览器 |
 | `save_response_body` | 保存已捕获的响应字节（JS / WASM / JSON / 二进制），不重新请求，不覆盖已有文件 |
+| `replay_request` | 重放一条已捕获请求：可改 query / 请求头 / Cookie；`impersonate` 可指定 TLS/HTTP2 指纹（需可选依赖 `curl_cffi`）另走一条发送通道，用于区分"内容不对"与"传输不对"；返回 `transport` 标明走了哪条通道 |
 
 ### JSVMP 逆向分析
 

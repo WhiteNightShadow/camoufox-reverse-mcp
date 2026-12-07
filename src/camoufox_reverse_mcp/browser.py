@@ -76,6 +76,10 @@ class BrowserManager:
         self._trace_objects: list[str] = []
         self._trace_started_at: float | None = None
         self._trace_action_lock = asyncio.Lock()
+        # Evidence epoch: 0 before the first successful launch, +1 for every new
+        # browser session (owned launch or attach). Ids and capture buffers are
+        # reset per session, so evidence from different epochs must not be mixed.
+        self.session_epoch: int = 0
 
     @staticmethod
     def _page_is_open(page: Any) -> bool:
@@ -181,6 +185,7 @@ class BrowserManager:
                 "pages": pages_info,
                 "contexts": list(self.contexts.keys()),
                 "capturing": self._capturing,
+                "session_epoch": self.session_epoch,
             }
             if self._runtime_browser is not None:
                 result["browser_runtime"] = self._runtime_browser
@@ -361,6 +366,7 @@ class BrowserManager:
         self.active_page_name = "default"
         # Owned launch creates a fresh context without retired init scripts.
         self._retired_hook_scripts = False
+        self._bump_session_epoch()
 
         result = {
             "status": "launched",
@@ -370,6 +376,7 @@ class BrowserManager:
             "locale": locale,
             "pages": list(self.pages.keys()),
             "main_world_eval": main_world_eval_supported,
+            "session_epoch": self.session_epoch,
         }
         if runtime_browser is not None:
             result["browser_runtime"] = runtime_browser
@@ -459,6 +466,7 @@ class BrowserManager:
             "ws_endpoint": ws_endpoint,
             "contexts": list(self.contexts.keys()),
             "pages": list(self.pages.keys()),
+            "session_epoch": self._bump_session_epoch(),
         }
         # Persistent scripts only run on the NEXT navigation; if we attached to a page
         # already on a real site, existing hooks aren't live yet — tell the caller.
@@ -560,6 +568,11 @@ class BrowserManager:
             "timestamp": int(time.time() * 1000),
             "location": str(msg.location) if hasattr(msg, "location") else None,
         })
+
+    def _bump_session_epoch(self) -> int:
+        """Advance the evidence epoch once a new browser session is live."""
+        self.session_epoch += 1
+        return self.session_epoch
 
     def clear_network_capture(self) -> int:
         """Clear only this manager's capture and cancel its outstanding work.

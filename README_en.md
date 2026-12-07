@@ -134,7 +134,7 @@ The client should launch the browser and return the title `Example Domain`. If s
 
 ## Tools
 
-43 tools in 10 groups. See the [tool reference](docs/TOOLS_en.md) for details and usage scenarios.
+44 tools in 10 groups. See the [tool reference](docs/TOOLS_en.md) for details and usage scenarios.
 
 | Group | Count | What it covers |
 |---|---:|---|
@@ -142,7 +142,7 @@ The client should launch the browser and return the title `Example Domain`. If s
 | [JS Execution & Debugging](docs/TOOLS_en.md#js-execution--debugging) | 2 | Run JS in the isolated context or the page main world, record replayable sessions |
 | [Script Analysis](docs/TOOLS_en.md#script-analysis) | 2 | List, read and save scripts, search code |
 | [Hooking & Tracing](docs/TOOLS_en.md#hooking--tracing) | 5 | Function hooks and traces, preset hooks, console logs |
-| [Network Analysis](docs/TOOLS_en.md#network-analysis) | 9 | Capture, intercept, initiator stacks, compare, export |
+| [Network Analysis](docs/TOOLS_en.md#network-analysis) | 10 | Capture, intercept, initiator stacks, compare, export, replay |
 | [JSVMP Reverse Analysis](docs/TOOLS_en.md#jsvmp-reverse-analysis) | 4 | Runtime probes, source instrumentation, state-level capture, environment fingerprints and bundles |
 | [Firefox RDP Debugging](docs/TOOLS_en.md#firefox-rdp-debugging) | 1 | Real breakpoints, stepping, call stacks, scopes, paused-frame evaluation, request breakpoints (native Firefox RDP, no CDP needed) |
 | [Cookies & Storage](docs/TOOLS_en.md#cookies--storage) | 4 | Cookies, storage, browser state import and export |

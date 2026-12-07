@@ -2,14 +2,14 @@
 
 [中文](TOOLS.md) | [English](TOOLS_en.md)
 
-43 tools in 10 groups. See the [README](../README_en.md) for installation and server options.
+44 tools in 10 groups. See the [README](../README_en.md) for installation and server options.
 
-- [Available Tools](#available-tools-43)
+- [Available Tools](#available-tools-44)
 - [Usage Scenarios](#usage-scenarios)
 - [Architecture](#architecture)
 - [Why Camoufox?](#why-camoufox)
 
-## Available Tools (43)
+## Available Tools (44)
 
 ### Browser Control
 | Tool | Description |
@@ -57,6 +57,7 @@
 | `export_network_capture` | Export a versioned JSON snapshot; masks header and query values and omits bodies by default, never overwrites a file |
 | `compare_network_requests` | Compare 2 to 10 captured requests without sending requests or launching a browser |
 | `save_response_body` | Save captured response bytes (JS / WASM / JSON / binary) without refetching, never overwrites a file |
+| `replay_request` | Replay one captured request with edited query / headers / cookie; `impersonate` sends it under a named TLS/HTTP2 fingerprint (optional `curl_cffi` dependency), which is how a payload that one transport rejects and another accepts is told apart from a broken payload; `transport` reports which path ran |
 
 ### JSVMP Reverse Analysis
 

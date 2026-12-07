@@ -35,6 +35,7 @@ from .tools import debugging        # noqa: E402, F401  — evaluate_js
 from .tools import hooking          # noqa: E402, F401  — hook_function + get_trace_data + hook lifecycle
 from .tools import network          # noqa: E402, F401  — network_capture + list/get requests
 from .tools import storage          # noqa: E402, F401  — cookies() + get_storage + export/import state
+from .tools import replay           # noqa: E402, F401  — replay_request(captured request replay)
 from .tools import jsvmp            # noqa: E402, F401  — hook_jsvmp_interpreter + compare_env
 from .tools import instrumentation  # noqa: E402, F401  — instrumentation(action=...)
 from .tools import environment      # noqa: E402, F401  — check_environment
