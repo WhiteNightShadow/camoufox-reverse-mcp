@@ -290,7 +290,190 @@ async def test_replay_request_is_registered_as_a_tool():
     tools = {tool.name: tool for tool in await mcp.list_tools()}
     assert "replay_request" in tools
     properties = tools["replay_request"].inputSchema["properties"]
-    for name in ("request_id", "url", "set_params", "remove_params", "headers", "cookie", "timeout_ms"):
+    for name in (
+        "request_id",
+        "url",
+        "set_params",
+        "remove_params",
+        "headers",
+        "cookie",
+        "body",
+        "timeout_ms",
+        "impersonate",
+        "allow_redirects",
+    ):
         assert name in properties
         assert "type" in properties[name]
     assert tools["replay_request"].inputSchema["properties"]["set_params"]["type"] == "object"
+
+
+async def test_replay_reports_the_browser_transport_by_default(monkeypatch):
+    patch_send(monkeypatch)
+    monkeypatch.setattr(replay, "browser_manager", replay_manager([captured_row(1)]))
+
+    result = await replay.replay_request(request_id=1)
+    assert result["transport"] == "browser"
+
+
+async def test_replay_impersonate_uses_the_fingerprint_sender(monkeypatch):
+    """A named profile must bypass the browser transport entirely."""
+    monkeypatch.setattr(replay, "_impersonation_profiles", lambda: ["firefox147", "chrome131"])
+    browser_sends, fingerprint_sends = [], []
+
+    async def browser_send(method, url, send_headers, timeout_ms):
+        browser_sends.append(url)
+        return 200, b'{"code":0}', {}
+
+    def fingerprint_send(method, url, send_headers, timeout_ms, impersonate):
+        fingerprint_sends.append({
+            "method": method,
+            "url": url,
+            "headers": dict(send_headers),
+            "timeout_ms": timeout_ms,
+            "impersonate": impersonate,
+        })
+        return 403, b"", {"content-type": "text/plain"}
+
+    monkeypatch.setattr(replay, "_send_request", browser_send)
+    monkeypatch.setattr(replay, "_send_request_impersonated", fingerprint_send)
+    monkeypatch.setattr(replay, "browser_manager", replay_manager([captured_row(1)]))
+
+    result = await replay.replay_request(
+        request_id=1,
+        impersonate="firefox147",
+        headers={"user-agent": "UA-OF-THE-SIGNATURE"},
+        cookie="sid=MANUAL",
+    )
+
+    assert browser_sends == []
+    assert fingerprint_sends == [{
+        "method": "GET",
+        "url": "https://api.example.test/v1/list?a=1&b=2&c=3&sig=zzz",
+        "headers": {
+            "Accept": "application/json",
+            "Cookie": "sid=MANUAL",
+            "user-agent": "UA-OF-THE-SIGNATURE",
+        },
+        "timeout_ms": 30000,
+        "impersonate": "firefox147",
+    }]
+    assert result["transport"] == "curl_cffi:firefox147"
+    assert result["http"] == 403 and result["class"] == "empty_body"
+    assert "MANUAL" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("impersonate", ["", "   ", "netscape0"])
+async def test_replay_refuses_an_unusable_impersonate_name(monkeypatch, impersonate):
+    sent = []
+    monkeypatch.setattr(replay, "_impersonation_profiles", lambda: ["firefox147", "chrome131"])
+    monkeypatch.setattr(
+        replay, "_send_request", lambda *a: sent.append(a) or (200, b"{}", {})
+    )
+    monkeypatch.setattr(replay, "browser_manager", replay_manager([captured_row(1)]))
+
+    result = await replay.replay_request(request_id=1, impersonate=impersonate)
+    assert result["class"] == "not_sent"
+    assert result["error"] and sent == []
+    if impersonate.strip():
+        assert "firefox147" in result["error"]
+        assert result["transport"] == f"curl_cffi:{impersonate}"
+
+
+async def test_replay_refuses_impersonate_when_the_dependency_is_missing(monkeypatch):
+    monkeypatch.setattr(replay, "_impersonation_profiles", lambda: None)
+    monkeypatch.setattr(replay, "_send_request", lambda *a: (200, b"{}", {}))
+    monkeypatch.setattr(replay, "browser_manager", replay_manager([captured_row(1)]))
+
+    result = await replay.replay_request(request_id=1, impersonate="firefox147")
+    assert result["class"] == "not_sent"
+    assert "curl_cffi" in result["error"]
+
+
+async def test_replay_strips_h2_pseudo_headers_and_replaces_headers_case_insensitively(monkeypatch):
+    calls = []
+    patch_send(monkeypatch, record=calls)
+    row = captured_row(
+        1,
+        headers={
+            ":authority": "api.example.test",
+            ":path": "/v1/list",
+            "user-agent": "Old-UA",
+            "x-sign": "old-sig",
+        },
+    )
+    monkeypatch.setattr(replay, "browser_manager", replay_manager([row]))
+
+    await replay.replay_request(
+        request_id=1,
+        headers={"User-Agent": "Pinned-UA", "X-Sign": "new-sig"},
+        cookie="",
+    )
+    sent_headers = calls[0]["headers"]
+    assert ":authority" not in sent_headers and ":path" not in sent_headers
+    assert "user-agent" not in sent_headers and sent_headers["User-Agent"] == "Pinned-UA"
+    assert "x-sign" not in sent_headers and sent_headers["X-Sign"] == "new-sig"
+    assert "Cookie" not in sent_headers
+
+
+async def test_replay_replays_captured_post_body_and_caps_oversized_responses(monkeypatch):
+    recorded_bodies = []
+
+    async def post_sender(method, url, send_headers, timeout_ms, *, body=None, suppress_context_cookies=False):
+        recorded_bodies.append((method, body))
+        return 200, b"A" * (replay.MAX_REPLAY_BODY_BYTES + 128), {"content-type": "text/plain"}
+
+    monkeypatch.setattr(replay, "_send_request", post_sender)
+    post_row = captured_row(1, method="POST")
+    post_row["request_post_data"] = '{"hello":"world"}'
+    errored_row = captured_row(2, method="POST")
+    errored_row["request_post_data_error"] = "not available"
+    monkeypatch.setattr(replay, "browser_manager", replay_manager([post_row, errored_row]))
+
+    ok = await replay.replay_request(request_id=1)
+    assert recorded_bodies == [("POST", '{"hello":"world"}')]
+    assert ok["bytes"] == replay.MAX_REPLAY_BODY_BYTES
+    assert ok["response_truncated"] is True
+    assert len(ok["response_head"]) == replay.RESPONSE_HEAD_CHARS
+
+    refused = await replay.replay_request(request_id=2)
+    assert refused["class"] == "not_sent"
+
+
+async def test_replay_url_validation_and_safe_cross_origin_redirect(monkeypatch):
+    hops = []
+
+    async def hop_sender(method, url, send_headers, timeout_ms):
+        hops.append((method, url, dict(send_headers)))
+        if len(hops) == 1:
+            return 302, b"", {"location": "https://other.test/landing"}
+        return 200, b'{"code":0}', {"content-type": "application/json"}
+
+    monkeypatch.setattr(replay, "_send_request", hop_sender)
+    monkeypatch.setattr(replay, "browser_manager", replay_manager([captured_row(1)]))
+
+    # Default allow_redirects=False stops at the 302 directly and reports location
+    direct = await replay.replay_request(request_id=1)
+    assert direct["http"] == 302 and direct["location"] == "https://other.test/landing"
+    assert len(hops) == 1
+
+    # Opt-in allow_redirects=True strips Cookie across origins
+    hops.clear()
+    followed = await replay.replay_request(request_id=1, allow_redirects=True)
+    assert followed["http"] == 200 and followed["redirect_count"] == 1
+    assert followed["final_url"] == "https://other.test/landing"
+    assert "Cookie" in hops[0][2] and "Cookie" not in hops[1][2]
+
+    # Case-insensitive HTTPS:// accepted; missing host or CRLF rejected
+    hops.clear()
+    upper = await replay.replay_request(url="HTTPS://api.example.test/ping")
+    assert upper["http"] == 302
+    for bad in ("https:///etc/passwd", "http://", "https://x.test/a\r\nb:1"):
+        res = await replay.replay_request(url=bad)
+        assert res["class"] == "not_sent"
+
+
+def test_summarize_cookie_floors_subsecond_expiry_and_guards_non_finite():
+    expired_half_sec = storage.summarize_cookie({"name": "a", "value": "x", "expires": 99.6}, now=100.0)
+    assert expired_half_sec["expires_in"] == -1
+    nan_exp = storage.summarize_cookie({"name": "b", "value": "x", "expires": float("nan")}, now=100.0)
+    assert nan_exp["expires_in"] is None

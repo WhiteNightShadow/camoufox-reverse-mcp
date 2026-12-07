@@ -35,14 +35,18 @@ REALM_PROBE_JS = (
 )
 
 
-def _realm_prelude() -> str:
+def _realm_prelude(measure_realm: bool = True) -> str:
     """Measure the realm before the caller expression, in the same world.
 
     The count is attached to whatever payload the wrapper returns, so realm
     diagnostics travel inside the one evaluation the caller already pays for.
-    It runs before the caller expression (a realm measured at entry, not after
-    the expression may have defined globals of its own) and never touches a
-    property value.
+    When ``measure_realm`` is False (for stealth-sensitive pages that hook
+    ``Object.getOwnPropertyNames`` in the main world), no window enumeration
+    runs and ``__mcp_payload`` is a no-op pass-through.
+    """
+    if not measure_realm:
+        return """
+        const __mcp_payload = (payload) => payload;
     """
     return f"""
         const __mcp_realm = {REALM_PROBE_JS};
@@ -54,7 +58,13 @@ def _realm_prelude() -> str:
     """
 
 
-def _build_evaluate_script(expression: str, await_promise: bool, world: str, result_format: str = "auto") -> str:
+def _build_evaluate_script(
+    expression: str,
+    await_promise: bool,
+    world: str,
+    result_format: str = "auto",
+    measure_realm: bool = True,
+) -> str:
     """Build one self-contained evaluator for the selected Firefox world."""
     if world not in {"isolated", "main"}:
         raise ValueError("world must be 'isolated' or 'main'")
@@ -64,7 +74,7 @@ def _build_evaluate_script(expression: str, await_promise: bool, world: str, res
         if await_promise
         else f"(() => {{ return {expression}; }})()"
     )
-    prelude = _realm_prelude()
+    prelude = _realm_prelude(measure_realm=measure_realm)
     if result_format == "json_ascii":
         body = prelude + f"""
             try {{
@@ -169,6 +179,7 @@ async def evaluate_js(
     output_file: str | None = None,
     output_encoding: str = "utf8",
     overwrite: bool = False,
+    measure_realm: bool = True,
 ) -> dict:
     """Execute an arbitrary JavaScript expression in the page context and return the result.
 
@@ -183,20 +194,17 @@ async def evaluate_js(
 
     Realm diagnostics: the isolated world cannot see globals defined by page
     scripts; only world="main" (Camoufox native ``mw:`` channel, or the
-    wrappedJSObject fallback) does. Every response therefore carries ``realm``
-    with the ``global_count`` measured in the execution context itself, i.e.
-    ``Object.getOwnPropertyNames(window).length`` taken at entry, before the
-    caller expression runs. The rule is a HEURISTIC, not proof:
-    ``has_page_globals`` is true when ``global_count >= 300`` because an
-    isolated world exposes roughly 76 window own-properties while a page main
-    world that loaded site scripts is typically 1000+. A page with almost no
-    own globals can score low in the main world, and an isolated world cannot
-    score high, so read ``realm.global_count`` together with ``world`` instead
-    of trusting the boolean alone. The measurement reads property NAMES only:
-    it invokes no getter, returns no value, adds no evaluation round trip and
-    never re-runs or awaits the caller expression. When the transport returns
-    no measurement, ``realm`` is None and ``realm_error`` states why; the main
-    result is unaffected.
+    wrappedJSObject fallback) does. When ``measure_realm=True`` (default),
+    every response carries ``realm`` with ``global_count`` measured in the
+    execution context at entry via ``Object.getOwnPropertyNames(window).length``
+    before the caller expression runs. Note that Firefox's DOM ``Window`` in
+    ``world="main"`` exposes ~900+ standard WebIDL interface constructors even
+    on ``about:blank``, whereas Playwright's isolated Juggler Sandbox exposes
+    ~76 ECMAScript built-ins — so ``has_page_globals`` (``global_count >= 300``)
+    is a realm heuristic distinguishing the DOM Window main realm from an
+    isolated sandbox, not proof that site scripts attached custom globals. On
+    stealth-sensitive pages that hook ``Object.getOwnPropertyNames`` in the main
+    world, pass ``measure_realm=False`` to skip ``window`` enumeration entirely.
 
     Args:
         expression: JavaScript expression. Must be a single expression, not
@@ -253,7 +261,9 @@ async def evaluate_js(
     number_special_value: str | None = None
     realm_info: dict | None = None
     realm_error: str | None = (
-        "realm diagnostics were not collected: evaluation never reached the page"
+        "realm diagnostics disabled by measure_realm=False"
+        if not measure_realm
+        else "realm diagnostics were not collected: evaluation never reached the page"
     )
 
     def _extract_realm(raw: object) -> None:
@@ -263,6 +273,10 @@ async def evaluate_js(
         is reported as unavailable instead of being guessed.
         """
         nonlocal realm_info, realm_error
+        if not measure_realm:
+            realm_info = None
+            realm_error = "realm diagnostics disabled by measure_realm=False"
+            return
         if not isinstance(raw, dict):
             realm_error = (
                 "realm diagnostics unavailable: the evaluation transport returned "
@@ -385,7 +399,13 @@ async def evaluate_js(
             # New approach: check typeof first, only JSON-roundtrip for object/array.
             raw, execution_backend, execution_warning = await evaluate_in_world(
                 target,
-                _build_evaluate_script(expression, await_promise, world, result_format),
+                _build_evaluate_script(
+                    expression,
+                    await_promise,
+                    world,
+                    result_format,
+                    measure_realm=measure_realm,
+                ),
                 world,
             )
         except Exception as e:

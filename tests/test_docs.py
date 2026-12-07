@@ -64,6 +64,9 @@ def test_tool_docs_counts_match_the_server(name):
     total = len(registered_tools())
     groups = len(re.findall(r"^### ", text.split("\n## ")[1], re.M))
     assert re.search(rf"^(共 )?{total}( 个工具，按用途分| tools in) {groups}", text, re.M)
+    if name.endswith("_en.md"):
+        assert f"## Available Tools ({total})" in text
+        assert f"(#available-tools-{total})" in text
 
 
 @pytest.mark.parametrize("name", READMES)

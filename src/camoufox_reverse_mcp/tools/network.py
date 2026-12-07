@@ -22,13 +22,17 @@ from ..server import mcp, browser_manager
 from ..utils.worlds import evaluate_in_world
 
 
-def _query_param_summary(raw_url: str) -> tuple[dict[str, str], dict[str, int]]:
-    """Split a request URL's query into complete keys with preview-capped values.
+MAX_QUERY_PARAM_KEYS = 100
+_QUERY_SUMMARY_SCHEMES = frozenset({"", "http", "https", "ws", "wss"})
 
-    Keys are never truncated: parameter triage needs every key name, even when
-    the request URL is far longer than the URL preview budget. Values follow the
-    same ``URL_PREVIEW_CHARS`` budget as the ``url`` preview and are marked with
-    ``…`` when cut.
+
+def _query_param_summary(raw_url: str) -> tuple[dict[str, str], dict[str, int]]:
+    """Split an HTTP/WS request URL's query into keys with preview-capped values.
+
+    Normal parameter keys stay intact even when the URL exceeds the 200-char
+    preview budget; pathological keyless blobs (``?30KB_payload``) and non-HTTP
+    schemes (``data:``, ``blob:``, ``javascript:``) are bounded so a single row
+    can never dump multi-kilobyte payloads into ``list_network_requests``.
 
     Duplicate keys keep the last value (matching most server-side parsers) and
     the repeat count is reported separately, so ``fp=1&fp=2`` is visibly
@@ -38,15 +42,22 @@ def _query_param_summary(raw_url: str) -> tuple[dict[str, str], dict[str, int]]:
         # Normalise first: a lone surrogate in the raw URL would otherwise reach
         # the parsed values and break a caller's json.dumps/encode later.
         raw_url = normalize_url_text(raw_url)
-        query = urlsplit(raw_url).query
-        if not query:
+        parts = urlsplit(raw_url)
+        if parts.scheme.lower() not in _QUERY_SUMMARY_SCHEMES or not parts.query:
             return {}, {}
-        pairs = parse_qsl(query, keep_blank_values=True)
+        pairs = parse_qsl(parts.query, keep_blank_values=True)
     except Exception:
         return {}, {}
     params: dict[str, str] = {}
     counts: dict[str, int] = {}
-    for key, value in pairs:
+    for raw_key, value in pairs:
+        key = (
+            raw_key[:URL_PREVIEW_CHARS] + "…"
+            if len(raw_key) > URL_PREVIEW_CHARS
+            else raw_key
+        )
+        if key not in params and len(params) >= MAX_QUERY_PARAM_KEYS:
+            continue
         counts[key] = counts.get(key, 0) + 1
         params[key] = (
             value[:URL_PREVIEW_CHARS] + "…" if len(value) > URL_PREVIEW_CHARS else value

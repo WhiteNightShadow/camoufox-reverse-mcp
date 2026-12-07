@@ -728,4 +728,17 @@ def matches_script_url(pattern: str, url: str | None) -> bool:
 
 def filter_events_by_script_url(events: list[dict], pattern: str) -> list[dict]:
     """Keep only events whose engine-reported script URL matches ``pattern``."""
-    return [e for e in events if matches_script_url(pattern, script_url_of_event(e))]
+    if not pattern:
+        return list(events)
+    if "*" in pattern:
+        from .debugger_rdp_tools import glob_to_regex
+
+        compiled = glob_to_regex(pattern)
+        return [
+            e for e in events
+            if isinstance((u := script_url_of_event(e)), str) and u and compiled.match(u) is not None
+        ]
+    return [
+        e for e in events
+        if isinstance((u := script_url_of_event(e)), str) and pattern in u
+    ]

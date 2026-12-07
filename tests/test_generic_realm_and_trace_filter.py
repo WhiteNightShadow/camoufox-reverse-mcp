@@ -172,6 +172,24 @@ def test_realm_probe_uses_names_only():
     assert debugging.REALM_GLOBAL_COUNT_THRESHOLD == 300
 
 
+async def test_measure_realm_false_skips_window_enumeration(monkeypatch):
+    execution = AsyncMock(
+        return_value=({"result": 99, "type": "number"}, "camoufox_native", None)
+    )
+    monkeypatch.setattr(debugging, "evaluate_in_world", execution)
+    monkeypatch.setattr(
+        debugging.browser_manager, "get_active_page", AsyncMock(return_value=object())
+    )
+    monkeypatch.setattr(debugging, "resolve_frame", lambda *a, **k: (object(), {"index": 0}))
+
+    result = await debugging.evaluate_js("1 + 98", world="main", measure_realm=False)
+    script = execution.await_args.args[1]
+    assert "Object.getOwnPropertyNames" not in script
+    assert result["value"] == 99
+    assert result["realm"] is None
+    assert "measure_realm=False" in result["realm_error"]
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node unavailable")
 def test_realm_probe_runs_expression_once_and_counts_at_entry():
     """Node proves the wrapper contract the browser relies on."""

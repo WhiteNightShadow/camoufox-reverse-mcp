@@ -4,15 +4,18 @@
 
 Full notes for v1.1.1 and later are in [docs/releases](docs/releases) (Chinese). Packages are on [Releases](https://github.com/WhiteNightShadow/camoufox-reverse-mcp/releases).
 
-## Unreleased
+## v1.14.0 (2026-12-07) — Dual-Transport Request Replay, Cookie Summaries, Structured Query Params, Session Epochs, and Realm Diagnostics
 
-- `cookies` gains `action="summary"`: returns the shape of the jar only (`name`, value `length`, `domain`, `path`, `httpOnly`, `secure`, `expires_in`) — never the value and never a hash of it
-- New `replay_request`: replays one captured request with edited query params / headers / cookie, and reports `http`, `bytes`, `content_type`, `business_code`, `class` (`not_sent` → `transport_error` → `empty_body` → `biz_error` → `accepted`) plus `session_epoch`. It sends and classifies only; deciding which parameter is required stays with the caller. Bodies and POST data are not replayed
-- `list_network_requests` gains `query_params` (complete keys, values capped at 200 chars), `query_param_multi` (keys repeated more than once) and `full_url=True`; the preview no longer hides which parameters exist
-- `launch_browser` / `navigate` now report the real capture state (`capture_active`, `capture_pattern`, `buffer_size`) from the same source as `network_capture(action="status")`
-- New `session_epoch`: incremented on every successful launch/attach; returned by `launch_browser`, `navigate`, `list_network_requests` (per summary) and `get_network_request`. Evidence from different epochs must not be mixed
-- `evaluate_js` returns `realm` (`{world, global_count, has_page_globals}`), measured inside the same single evaluation; `has_page_globals` is a heuristic (threshold 300), not a proof
-- `trace_property_access` accepts `script_url_pattern` and returns `script_filter` + `coverage.script_attribution`. The current engine exposes no script-origin field, so `applied` stays `false` with a note and events are returned unfiltered rather than silently emptied
+- New `replay_request` tool (44 tools in total): replays captured or explicit `http(s)` requests with in-place query edits (preserving untouched parameter order, duplicates and raw encoding), case-insensitive header overrides (stripping HTTP/2 `:authority` pseudo-headers and hop-by-hop headers), cookie replacement or explicit suppression (`cookie=""` isolates from the context jar and never echoes secret values), and captured/explicit request bodies; supports `impersonate=<profile>` (optional `curl_cffi` extra) for named TLS/HTTP2 fingerprint replay with `transport` reporting `"browser"` vs `"curl_cffi:<profile>"` (refusing unknown profiles or missing `curl_cffi` with `not_sent` instead of silently falling back); defaults to `allow_redirects=False` so `30x` gates are observed directly (safe cross-origin credential stripping when enabled) and caps retained response bytes at `2 MiB`
+- `cookies` gains `action="summary"`: reports jar metadata only (`name`, value `length`, `domain`, `path`, `httpOnly`, `secure`, floored `expires_in`) without exposing or hashing cookie values
+- `list_network_requests` gains bounded `query_params`, `query_param_multi`, and `full_url: bool = False`: parses `http(s)`/`ws(s)` query strings only (skipping `data:`/`blob:` and bounding pathological keyless blobs and total keys)
+- Session epochs, live capture status, realm diagnostics, and trace script filtering:
+  - `BrowserManager.session_epoch` increments on every launch/attach/stale-session recovery and is returned across `launch_browser`, `navigate`, `list_network_requests`, `get_network_request`, and `replay_request`; `launch_browser` and `navigate` also report live `capture_active`, `capture_pattern`, and `buffer_size`
+  - `evaluate_js` reports `realm` (`{world, global_count, has_page_globals}`) in the same evaluation (distinguishing Firefox's ~900+ WebIDL DOM `Window` main realm from the ~76-property isolated sandbox) and adds `measure_realm: bool = True` (`False` skips `Object.getOwnPropertyNames(window)` on stealth-sensitive pages)
+  - `trace_property_access` accepts pre-compiled `script_url_pattern` and reports `script_filter` + `coverage.script_attribution` (preserving unfiltered events with a note when engine builds omit script-origin metadata)
+- Thanks to [@Moojing-jianchuan](https://github.com/Moojing-jianchuan) for contributing these observability and replay tools (#33 #34)
+
+See the [Chinese release notes](docs/releases/v1.14.0.md).
 
 ## v1.13.1 (2026-11-25) — `list_network_requests` no longer truncates URLs silently
 

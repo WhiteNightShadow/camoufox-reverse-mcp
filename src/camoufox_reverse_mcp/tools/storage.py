@@ -256,16 +256,18 @@ def summarize_cookie(cookie: dict, now: float | None = None) -> dict:
     as -1, and non-positive values mean "no stored expiry"), negative once the
     cookie is already past its expiry time.
     """
+    import math
+
     now = time.time() if now is None else now
     raw_value = cookie.get("value")
     length = 0 if raw_value is None else len(str(raw_value))
     expires = cookie.get("expires")
-    if isinstance(expires, bool) or not isinstance(expires, (int, float)):
+    if isinstance(expires, bool) or not isinstance(expires, (int, float)) or not math.isfinite(expires):
         expires_in: int | None = None
     elif expires <= 0:
         expires_in = None  # session cookie / no stored expiry
     else:
-        expires_in = int(expires - now)  # negative when already expired
+        expires_in = math.floor(expires - now)  # negative as soon as already expired
     return {
         "name": cookie.get("name"),
         "length": length,

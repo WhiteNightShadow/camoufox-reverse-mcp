@@ -127,6 +127,23 @@ async def test_malformed_url_does_not_break_the_listing(manager):
     assert isinstance(row["query_params"], dict)
 
 
+async def test_data_urls_and_huge_keyless_beacons_stay_bounded(manager):
+    data_url = "data:image/svg+xml,<svg>?payload=" + ("X" * 10000)
+    beacon_url = "https://example.test/beacon?" + ("B" * 5000)
+    many_keys_url = "https://example.test/api?" + "&".join(f"k{i}=1" for i in range(150))
+    manager._network_requests.extend([
+        entry(1, url=data_url),
+        entry(2, url=beacon_url),
+        entry(3, url=many_keys_url),
+    ])
+    rows = {r["id"]: r for r in await network.list_network_requests()}
+    assert rows[1]["query_params"] == {} and rows[1]["query_param_multi"] == {}
+    assert len(rows[2]["query_params"]) == 1
+    only_key = next(iter(rows[2]["query_params"]))
+    assert len(only_key) == network.URL_PREVIEW_CHARS + 1 and only_key.endswith("…")
+    assert len(rows[3]["query_params"]) == network.MAX_QUERY_PARAM_KEYS
+
+
 # --- A6: session_epoch ----------------------------------------------------
 
 

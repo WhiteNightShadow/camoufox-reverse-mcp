@@ -4,15 +4,18 @@
 
 v1.1.1 起每个版本的完整说明在 [docs/releases](docs/releases)，发布包在 [Releases](https://github.com/WhiteNightShadow/camoufox-reverse-mcp/releases)。
 
-## Unreleased
+## v1.14.0（2026-12-07）— 请求双通道重放、Cookie 形状摘要、结构化查询参数、会话纪元与 Realm 诊断
 
-- `cookies` 新增 `action="summary"`：只返回 Cookie 的形状，不返回值本身（也不返回值的哈希）。每行字段为 `name`、`length`（值字符长度）、`domain`、`path`、`httpOnly`、`secure`、`expires_in`（距过期的秒数，会话 Cookie 为 `null`，已过期为负数），整体返回 `{"action": "summary", "count": N, "cookies": [...]}`。`domain` / `name` / `url` 过滤语义与 `get` 完全一致（共用同一段筛选逻辑），用于在决定是否调用 `header` 落盘之前先看清 jar 的规模与过期情况
-- 新增 `replay_request`：重放一条已捕获请求，可改 query 参数、请求头与 Cookie；只负责发送与归类，不做「哪个参数必需」的判断。给 `request_id` 时从 `browser_manager._network_requests` 读取原始 URL / method / headers / Cookie（Cookie 仅用于本次发送，绝不回显），给 `url` 时按 GET 发送；`set_params` / `remove_params` 在原 query 串上做增删，未列出的参数保持原有顺序、重复与原始编码。返回 `http`、`bytes`、`content_type`、`business_code`（JSON 顶层 `status_code` / `code` / `err_no` 之一）、`class`、`response_head`（前 300 字符）、`request_url`、`method`、`session_epoch`；`class` 判据为站点无关的固定顺序：`not_sent` → `transport_error` → `empty_body`（`bytes == 0`）→ `biz_error`（`http >= 400` 或 `business_code != 0`）→ `accepted`（其余 2xx 且有 body）。docstring 明确 `empty_body` 在多数站点表示被门禁拒绝，但判据由使用方决定，工具不代为解释
-- `list_network_requests` 新增结构化查询字段：`query_params`（`dict[str, str]`，键完整取自请求 URL 的 query，不再受 URL 预览长度影响；值超过 `URL_PREVIEW_CHARS`（200）时截断并以 `…` 结尾；无 query 时为 `{}` 而非 `None`）与 `query_param_multi`（`dict[str, int]`，只列出出现次数 >1 的键及其次数，如 `{"fp": 2}`；这类重复键在 `query_params` 里保留最后一个值）。同时新增可选参数 `full_url: bool = False`，为 True 时 `url` 返回完整 URL 且 `url_truncated` 为 False。目的是让参数排查不必先把整条签名 URL 拉进上下文
-- `launch_browser` 与 `navigate` 的返回新增真实抓包状态三字段：`capture_active`（bool）、`capture_pattern`（str|None）、`buffer_size`（int）。取值直接来自 `BrowserManager.capture_status()`（与 `network_capture(action="status")` 同一份状态源），因此 relaunch 后「`capturing` 为 true 但缓冲为空」的情况不再被误读成「请求没有发生」；`navigate` 的结果反映 `clear_network_capture` 之后的缓冲
-- 新增 `session_epoch`（`BrowserManager` 上计数，初值 0，每次成功启动或附加到浏览器时 +1）：`launch_browser`、`navigate`、`list_network_requests`（每条 summary 都带同一个值，不改变 list[dict] 形状）、`get_network_request` 均返回该字段。语义写在 docstring 里：跨 epoch 的证据不可混用（relaunch 会重置 id 与缓冲）
-- `evaluate_js` 的返回新增 `realm`：`{"world": str, "global_count": int, "has_page_globals": bool}`。`global_count` 是在**执行上下文本身**（同一 world / frame）取到的 `Object.getOwnPropertyNames(window).length`，在调用方表达式之前测量，因此表达式自己新增的全局不会污染它；`has_page_globals` 用 `global_count >= 300` 作为启发式判据（隔离世界约 76，加载过站点脚本的真世界通常 1000+），docstring 明确写了这是启发式而非证明、且隔离世界看不到页面定义的全局。测量只读属性名、不触发 getter、不额外 await、不重放表达式：诊断随同一次求值一起返回。取不到时 `realm` 为 `None` 并附 `realm_error`，主结果照旧返回
-- `trace_property_access` 新增可选参数 `script_url_pattern`（语义与 `instrumentation` 的 `url_pattern` 一致：含 `*` 按 glob，否则子串匹配），并新增返回字段 `script_filter`：`{"applied": bool, "pattern": str|None, "note": str|None}`。当前引擎事件里没有任何脚本来源字段（`s` 是原生注入点标识，如 `document.cookie.set@dom/base/Document.cpp`），所以本构建下 `applied` 恒为 `False`、`note` 说明「script attribution unavailable in this build; filter ignored」，**事件保持未过滤继续返回**——不把「引擎不提供归因」变成「一条都没匹配」。引擎一旦提供脚本来源（`script_url` / `sourceUrl` / `filename` 等），过滤自动生效、每条 sequence/search 事件带上 `script_url`，`coverage.script_attribution` 报告实际可用的键
+- 新增 `replay_request`（第 44 个 MCP 工具）：重放已捕获（或显式 `url`）的请求，支持原位增删 query 参数（保留未改字段顺序、重复项与原始编码）、不区分大小写覆盖请求头（自动剔除 HTTP/2 `:authority` 等伪头与逐跳头）、替换或显式置空 Cookie（`cookie=""` 隔离浏览器上下文 Cookie jar，绝不回显 Cookie 明文）及回放/覆盖请求体；支持 `impersonate=<profile>`（可选依赖 `curl_cffi`）走命名 TLS/HTTP2 指纹通道并在 `transport` 区分 `"browser"` 与 `"curl_cffi:<profile>"`（依赖缺失或未知档位在发包前直接返回 `not_sent`，不静默回退）；默认 `allow_redirects=False` 直接观测 `30x` 门禁（显式开启重定向时自动校验 `http(s)` 目标并在跨域跳剥离 `Cookie`/`Authorization`），响应体保留上限 `2 MiB` 防内存耗尽
+- `cookies` 新增 `action="summary"`：仅返回 Cookie 形状元数据（`name`、值字符长度 `length`、`domain`、`path`、`httpOnly`、`secure`、向下取整的 `expires_in`），绝不返回或哈希凭据值；`domain` / `name` / `url` 过滤语义与 `get` 一致
+- `list_network_requests` 新增有界结构化查询摘要 `query_params`、`query_param_multi` 与可选 `full_url: bool = False`：仅对 `http(s)`/`ws(s)` 请求解析查询串（跳过 `data:`/`blob:` 并限制超长无值键与单条键总数上限），无需拉取整条签名 URL 即可确认参数存在性与重复键计数
+- 会话纪元、实时捕获状态、Realm 诊断与脚本过滤：
+  - 新增 `BrowserManager.session_epoch`（每次成功启动/附加/自愈 +1），由 `launch_browser`、`navigate`、`list_network_requests`、`get_network_request` 与 `replay_request` 统一返回，防止跨重启混淆捕获 ID；`launch_browser` 与 `navigate` 同步返回实时 `capture_active`、`capture_pattern`、`buffer_size`
+  - `evaluate_js` 新增 `realm`（`{world, global_count, has_page_globals}`）随单次求值返回（注：Firefox 主世界 DOM `Window` 在空白页亦自带约 900+ WebIDL 构造器，阈值 `300` 用于区分主世界 DOM Window 与约 76 项的隔离沙箱）；新增 `measure_realm: bool = True`，在监控 `Object.getOwnPropertyNames` 的强反爬页面可传 `False` 跳过枚举
+  - `trace_property_access` 新增预编译 `script_url_pattern` 过滤与 `script_filter` / `coverage.script_attribution` 报告（当前引擎构建未携带脚本来源字段时保持未过滤返回并附说明）
+- 感谢 [@Moojing-jianchuan](https://github.com/Moojing-jianchuan) 贡献本组可观测性与双通道重放能力（#33 #34）
+
+详情见 [v1.14.0](docs/releases/v1.14.0.md)。
 
 ## v1.13.1（2026-11-25）— `list_network_requests` 的 URL 预览不再静默截断
 
