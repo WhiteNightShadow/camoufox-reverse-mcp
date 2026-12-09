@@ -4,6 +4,16 @@
 
 v1.1.1 起每个版本的完整说明在 [docs/releases](docs/releases)，发布包在 [Releases](https://github.com/WhiteNightShadow/camoufox-reverse-mcp/releases)。
 
+## v1.14.1（2026-12-09）— `launch_browser` 不再对「有句柄但无可用标签页」报 `already_running`
+
+- 修复 `launch_browser` 与页面级工具之间的死循环：浏览器进程仍连通、但最后一个标签页已崩溃时，`_select_usable_page()` 会把失效页从 `self.pages` 移除、上下文内也不再有标签页，`_session_is_usable()` 按既有语义返回「未死亡」（无任何可追踪页面时不判死，避免误杀刚启动会话），于是 `launch_browser` 继续返回 `already_running` 与空 `pages`，而每个页面工具都抛 `No active page available (dead session detected)`，调用方在工具面上无法跳出——唯一出路是先 `close_browser()` 再 `launch_browser()`，会连运行时状态一起丢弃
+- 新增 `BrowserManager._heal_missing_page()`：在已有上下文中调用 `new_page()` 补建标签页、重新绑定监听器并登记；`launch()` 现在先尝试自愈，成功则以 `already_running` + `healed_page=True` 返回（`pages` 带上新页面），失败才走原有的清理与重建（`recovered_stale_session=True`）
+- `_session_is_usable()` 语义未变，`test_untracked_pages_are_not_called_dead` 等既有断言继续成立；「是否真的没有页面可用」的判定放在 `launch()` 层，与该探针原本的守卫意图分离
+- 新增 5 个回归用例：连通但零页面、自愈后页面可被 `_select_usable_page()` 选中、`new_page()` 抛错时回退重建、无 `new_page` 能力时安全返回 `None`、`_session_is_usable()` 语义不变
+- 复现方式：`navigate("about:crashcontent")` 制造标签页崩溃后调 `launch_browser`——旧版本返回 `already_running` + `pages: {}`，新版本返回 `already_running` + `healed_page: true` 且页面工具立即可用
+
+详情见 [v1.14.1](docs/releases/v1.14.1.md)。
+
 ## v1.14.0（2026-12-07）— 请求双通道重放、Cookie 形状摘要、结构化查询参数、会话纪元与 Realm 诊断
 
 - 新增 `replay_request`（第 44 个 MCP 工具）：重放已捕获（或显式 `url`）的请求，支持原位增删 query 参数（保留未改字段顺序、重复项与原始编码）、不区分大小写覆盖请求头（自动剔除 HTTP/2 `:authority` 等伪头与逐跳头）、替换或显式置空 Cookie（`cookie=""` 隔离浏览器上下文 Cookie jar，绝不回显 Cookie 明文）及回放/覆盖请求体；支持 `impersonate=<profile>`（可选依赖 `curl_cffi`）走命名 TLS/HTTP2 指纹通道并在 `transport` 区分 `"browser"` 与 `"curl_cffi:<profile>"`（依赖缺失或未知档位在发包前直接返回 `not_sent`，不静默回退）；默认 `allow_redirects=False` 直接观测 `30x` 门禁（显式开启重定向时自动校验 `http(s)` 目标并在跨域跳剥离 `Cookie`/`Authorization`），响应体保留上限 `2 MiB` 防内存耗尽

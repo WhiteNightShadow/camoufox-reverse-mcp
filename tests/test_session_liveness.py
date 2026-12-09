@@ -212,3 +212,84 @@ def test_enable_uses_wait_for_tabs_and_respects_cancel():
     cancelled_dbg._cancel.set()
     with pytest.raises(RdpError, match="cancelled"):
         cancelled_dbg._wait_for_tabs(_FakeRdp([[]]), timeout=1.0)
+
+
+# ---- connected handle with zero usable pages (launch must not dead-end) ----
+
+
+class _Context:
+    """Minimal context double exposing ``new_page()``."""
+
+    def __init__(self, pages=None, new_page_raises: bool = False):
+        self.pages = list(pages or [])
+        self._raises = new_page_raises
+        self.created: list = []
+
+    async def new_page(self):
+        if self._raises:
+            raise RuntimeError("target closed")
+        page = _Page()
+        self.pages.append(page)
+        self.created.append(page)
+        return page
+
+
+def _manager_with_context(ctx):
+    mgr = BrowserManager()
+    mgr.browser = _Browser(connected=True)
+    mgr.contexts = {"default": ctx}
+    mgr.pages = {}
+    mgr.active_page_name = "default"
+    return mgr
+
+
+def test_launch_heals_connected_handle_that_lost_every_page():
+    """Regression: connected + zero pages used to answer ``already_running`` with an
+    empty page map while ``get_active_page()`` raised "dead session" forever."""
+    ctx = _Context()
+    mgr = _manager_with_context(ctx)
+
+    result = asyncio.run(mgr.launch({}))
+
+    assert result["status"] == "already_running"
+    assert result.get("healed_page") is True
+    assert result["pages"], "a usable page must be reported after healing"
+    assert mgr._recovered_stale_session is False
+
+
+def test_healed_page_is_actually_usable():
+    """The page created during healing must satisfy the same selector the tools use."""
+    ctx = _Context()
+    mgr = _manager_with_context(ctx)
+
+    asyncio.run(mgr.launch({}))
+
+    resolved = mgr._select_usable_page()
+    assert resolved is not None
+    assert resolved in ctx.created
+
+
+def test_heal_missing_page_returns_none_when_new_page_raises():
+    ctx = _Context(new_page_raises=True)
+    mgr = _manager_with_context(ctx)
+    assert asyncio.run(mgr._heal_missing_page()) is None
+
+
+def test_heal_missing_page_returns_none_without_new_page_support():
+    class _Bare:
+        pages: list = []
+
+    mgr = BrowserManager()
+    mgr.contexts = {"default": _Bare()}
+    mgr.pages = {}
+    assert asyncio.run(mgr._heal_missing_page()) is None
+
+
+def test_untracked_page_semantics_unchanged_for_liveness_probe():
+    """``_session_is_usable`` still refuses to call an empty map dead; the launch
+    layer is what decides a page must exist."""
+    mgr = BrowserManager()
+    mgr.browser = _Browser(connected=True)
+    mgr.pages = {}
+    assert asyncio.run(mgr._session_is_usable()) is True
+

@@ -145,33 +145,80 @@ class BrowserManager:
             return True  # nothing tracked yet; do not claim it is dead
         return self._select_usable_page() is not None
 
+    async def _heal_missing_page(self) -> Page | None:
+        """Create a replacement page in an existing context.
+
+        A connected handle whose pages are all gone is *alive* as far as
+        :meth:`_session_is_usable` is concerned (no tracked page means "nothing
+        proves it dead"), yet every page-scoped tool raises "dead session".
+        Healing here stops ``launch_browser`` from answering ``already_running``
+        with an empty page map while the caller has no page to work with.
+
+        Returns the new page, or ``None`` when healing is impossible (no
+        context, or ``new_page`` raising for every context). Callers must treat
+        ``None`` as a dead session and fall back to a real relaunch.
+        """
+        for ctx_name, ctx in list(self.contexts.items()):
+            new_page = getattr(ctx, "new_page", None)
+            if not callable(new_page):
+                continue
+            try:
+                page = await new_page()
+            except Exception:
+                continue
+            try:
+                self._attach_listeners(page)
+            except Exception:
+                pass
+            name = ctx_name or "default"
+            self.pages[name] = page
+            self.active_page_name = name
+            return page
+        return None
+
     async def launch(self, config: dict | None = None) -> dict:
         """Launch the Camoufox browser with the given or default config."""
         self._recovered_stale_session = False
-        if self.browser is not None and not await self._session_is_usable():
-            # The previous handle is dead (browser crashed or every page closed).
-            # Keeping it would make every later call fail with
-            # "Target page, context or browser has been closed".
-            self._recovered_stale_session = True
-            try:
-                from .tools import instrumentation as _inst
+        self._healed_page = None
+        if self.browser is not None:
+            # A handle can be unusable in two ways: definitively dead (browser
+            # disconnected / every page closed), or connected with zero usable
+            # pages. The second case used to fall through to "already_running"
+            # with an empty page map while every page-scoped tool raised "dead
+            # session" — a loop the caller had no way to break from the tool
+            # surface. Heal the missing page first; only relaunch when healing
+            # is impossible.
+            stale = not await self._session_is_usable()
+            if not stale and self._select_usable_page() is None:
+                healed = await self._heal_missing_page()
+                if healed is not None:
+                    self._healed_page = healed
+                else:
+                    stale = True
+            if stale:
+                # The previous handle is dead (browser crashed or every page closed).
+                # Keeping it would make every later call fail with
+                # "Target page, context or browser has been closed".
+                self._recovered_stale_session = True
+                try:
+                    from .tools import instrumentation as _inst
 
-                _inst._active_routes.clear()
-                _inst._source_site_registry.clear()
-            except Exception:
-                pass
-            try:
-                await self.close()
-            except Exception:
-                self.browser = None
-                self._pw = None
-                self._cm = None
-                self._connected = False
-                self._capturing = False
-                self._browser_instance_id = None
-                self.pages.clear()
-                self.contexts.clear()
-                self.active_page_name = None
+                    _inst._active_routes.clear()
+                    _inst._source_site_registry.clear()
+                except Exception:
+                    pass
+                try:
+                    await self.close()
+                except Exception:
+                    self.browser = None
+                    self._pw = None
+                    self._cm = None
+                    self._connected = False
+                    self._capturing = False
+                    self._browser_instance_id = None
+                    self.pages.clear()
+                    self.contexts.clear()
+                    self.active_page_name = None
         if self.browser is not None:
             pages_info = {}
             for name, p in self.pages.items():
@@ -187,6 +234,10 @@ class BrowserManager:
                 "capturing": self._capturing,
                 "session_epoch": self.session_epoch,
             }
+            if getattr(self, "_healed_page", None) is not None:
+                # The handle was connected but had no usable page; a replacement
+                # page was created in place of a full relaunch.
+                result["healed_page"] = True
             if self._runtime_browser is not None:
                 result["browser_runtime"] = self._runtime_browser
             return result
