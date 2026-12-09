@@ -4,6 +4,16 @@
 
 Full notes for v1.1.1 and later are in [docs/releases](docs/releases) (Chinese). Packages are on [Releases](https://github.com/WhiteNightShadow/camoufox-reverse-mcp/releases).
 
+## v1.14.1 (2026-12-09) — `launch_browser` no longer answers `already_running` for a handle without a usable page
+
+- Fixes a dead end between `launch_browser` and every page-scoped tool: when the browser process is still connected but its last page has crashed, `_select_usable_page()` drops the stale page from `self.pages` and the context has no pages left. `_session_is_usable()` still reports "not dead" there — it deliberately treats "no tracked page" as "nothing proves it dead" so a freshly started session is never mistaken for a dead one — so `launch_browser` kept returning `already_running` with an empty `pages` map while every page tool raised `No active page available (dead session detected)`. The only way out was `close_browser()` then `launch_browser()`, discarding all runtime state
+- Adds `BrowserManager._heal_missing_page()`: creates a replacement page in an existing context, re-attaches listeners and registers it; `launch()` now tries to heal first and returns `already_running` + `healed_page=True` (with the new page listed) on success, falling back to the existing teardown/relaunch path (`recovered_stale_session=True`) only when healing is impossible
+- `_session_is_usable()` semantics are unchanged, so existing assertions such as `test_untracked_pages_are_not_called_dead` still hold; deciding whether a page actually exists is now the job of `launch()`, kept separate from that probe's guard intent
+- Adds 5 regression tests: connected with zero pages, healed page selectable via `_select_usable_page()`, fallback to relaunch when `new_page()` raises, safe `None` when no context supports `new_page`, and unchanged `_session_is_usable()` semantics
+- Reproduce: `navigate("about:crashcontent")` after which `launch_browser` returned `already_running` + `pages: {}` on the old build; it now returns `already_running` + `healed_page: true` and page tools work immediately
+
+See the [Chinese release notes](docs/releases/v1.14.1.md).
+
 ## v1.14.0 (2026-12-07) — Dual-Transport Request Replay, Cookie Summaries, Structured Query Params, Session Epochs, and Realm Diagnostics
 
 - New `replay_request` tool (44 tools in total): replays captured or explicit `http(s)` requests with in-place query edits (preserving untouched parameter order, duplicates and raw encoding), case-insensitive header overrides (stripping HTTP/2 `:authority` pseudo-headers and hop-by-hop headers), cookie replacement or explicit suppression (`cookie=""` isolates from the context jar and never echoes secret values), and captured/explicit request bodies; supports `impersonate=<profile>` (optional `curl_cffi` extra) for named TLS/HTTP2 fingerprint replay with `transport` reporting `"browser"` vs `"curl_cffi:<profile>"` (refusing unknown profiles or missing `curl_cffi` with `not_sent` instead of silently falling back); defaults to `allow_redirects=False` so `30x` gates are observed directly (safe cross-origin credential stripping when enabled) and caps retained response bytes at `2 MiB`

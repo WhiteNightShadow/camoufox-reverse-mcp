@@ -77,8 +77,8 @@ Add this to your client's MCP configuration, such as `.cursor/mcp.json` for Curs
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and git first, then run these once in a terminal:
 
 ```bash
-uvx --from "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.0" camoufox-reverse-mcp --version
-uvx --from "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.0" camoufox fetch
+uvx --from "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.1" camoufox-reverse-mcp --version
+uvx --from "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.1" camoufox fetch
 ```
 
 The first command downloads the dependencies and confirms the version, which keeps your client from timing out on the first start. The second downloads the browser into your user cache, so clearing uvx environments does not remove it.
@@ -92,7 +92,7 @@ Add this to your client's MCP configuration:
       "command": "uvx",
       "args": [
         "--from",
-        "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.0",
+        "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.1",
         "camoufox-reverse-mcp"
       ]
     }
@@ -103,18 +103,18 @@ Add this to your client's MCP configuration:
 Claude Code can add it with one command:
 
 ```bash
-claude mcp add --scope user camoufox-reverse -- uvx --from "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.0" camoufox-reverse-mcp
+claude mcp add --scope user camoufox-reverse -- uvx --from "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.1" camoufox-reverse-mcp
 ```
 
 <details>
 <summary>Updating and persistent installs</summary>
 
-**Updating**: find the latest tag on [Releases](https://github.com/WhiteNightShadow/camoufox-reverse-mcp/releases), change `@v1.14.0` in the configuration to it, and restart your client. A tag never moves on its own. Without `@v1.14.0`, every start follows the latest commit on main, which is not recommended for daily use. If `check_environment` reports a missing browser, run `camoufox fetch` again with the new tag.
+**Updating**: find the latest tag on [Releases](https://github.com/WhiteNightShadow/camoufox-reverse-mcp/releases), change `@v1.14.1` in the configuration to it, and restart your client. A tag never moves on its own. Without `@v1.14.1`, every start follows the latest commit on main, which is not recommended for daily use. If `check_environment` reports a missing browser, run `camoufox fetch` again with the new tag.
 
 **Persistent install**: set `command` to `camoufox-reverse-mcp` and leave out `args`. Fetch the browser with the `uvx ... camoufox fetch` command above, because both setups share the same browser.
 
 ```bash
-uv tool install "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.0"
+uv tool install "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.1"
 uv tool install --force "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@<new-tag>"
 ```
 
@@ -183,6 +183,7 @@ Put them after the start command. With uvx, put them after `camoufox-reverse-mcp
 
 ## Changelog
 
+- **v1.14.1** (2026-12-09): fixes `launch_browser` answering `already_running` with an empty `pages` map when the browser is connected but its last page has crashed — every page tool raised dead session and the caller had no way out from the tool surface. It now heals first (`_heal_missing_page()` creates a replacement page in an existing context and returns `already_running` + `healed_page=True`), relaunching (`recovered_stale_session=True`) only when healing is impossible; `_session_is_usable()` semantics are unchanged. [Notes](docs/releases/v1.14.1.md)
 - **v1.14.0** (2026-12-07): adds `replay_request` (44 tools in total) to replay captured or explicit requests with edited query params / headers / cookie / body and optional named TLS/HTTP2 fingerprints (`impersonate` via `curl_cffi`); `cookies` gains zero-secret `action="summary"`; `list_network_requests` exposes bounded `query_params`, `query_param_multi`, and `full_url`; `launch_browser` / `navigate` report live capture buffer status and `session_epoch`; `evaluate_js` reports `realm` diagnostics with opt-out `measure_realm=False`; `trace_property_access` adds `script_url_pattern`. [Notes](docs/releases/v1.14.0.md)
 - **v1.13.1** (2026-11-25): `list_network_requests` (and `wait_for` request summaries) no longer truncates `url` silently — long URLs end with `…` and expose `url_truncated` / `url_length`, so a cut query tail can no longer be read as a missing parameter; the docstring now requires `get_network_request` for the complete URL before reading parameters, signatures or tokens. [Notes](docs/releases/v1.13.1.md)
 - **v1.13.0** (2026-11-24): adds `extract_script` to extract `fetch`+`eval` SDK payloads from captured JSON responses to disk (43 tools in total); `evaluate_js` gains `output_file` (UTF-8 / Base64 atomic evidence persistence); `cookies(action="header")` exports RFC 6265-scoped `Cookie` headers with `0600` file output; `wait_for` adds `mode="request"` for settled captured requests; fixes dead-session `already_running` wedges and `rdp_debugger` initial-tab races. [Notes](docs/releases/v1.13.0.md)

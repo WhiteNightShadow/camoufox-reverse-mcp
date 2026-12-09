@@ -77,8 +77,8 @@ python -m camoufox fetch
 先安装 [uv](https://docs.astral.sh/uv/getting-started/installation/) 和 git，再在终端各运行一次：
 
 ```bash
-uvx --from "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.0" camoufox-reverse-mcp --version
-uvx --from "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.0" camoufox fetch
+uvx --from "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.1" camoufox-reverse-mcp --version
+uvx --from "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.1" camoufox fetch
 ```
 
 第一条下载依赖并确认版本，可以避免客户端首次启动时等待超时。第二条下载浏览器，保存在用户缓存目录，不随 uvx 环境清理。
@@ -92,7 +92,7 @@ uvx --from "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.
       "command": "uvx",
       "args": [
         "--from",
-        "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.0",
+        "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.1",
         "camoufox-reverse-mcp"
       ]
     }
@@ -103,18 +103,18 @@ uvx --from "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.
 Claude Code 也可以用一条命令添加：
 
 ```bash
-claude mcp add --scope user camoufox-reverse -- uvx --from "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.0" camoufox-reverse-mcp
+claude mcp add --scope user camoufox-reverse -- uvx --from "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.1" camoufox-reverse-mcp
 ```
 
 <details>
 <summary>更新版本与常驻安装</summary>
 
-**更新版本**：在 [Releases](https://github.com/WhiteNightShadow/camoufox-reverse-mcp/releases) 查看最新标签，把配置里的 `@v1.14.0` 改成新标签，再重启客户端。标签是固定的，不改就不会变。去掉 `@v1.14.0` 会在每次启动时跟随 main 的最新提交，不建议在日常使用时这样配置。如果 `check_environment` 提示缺少浏览器，用新标签再运行一次 `camoufox fetch`。
+**更新版本**：在 [Releases](https://github.com/WhiteNightShadow/camoufox-reverse-mcp/releases) 查看最新标签，把配置里的 `@v1.14.1` 改成新标签，再重启客户端。标签是固定的，不改就不会变。去掉 `@v1.14.1` 会在每次启动时跟随 main 的最新提交，不建议在日常使用时这样配置。如果 `check_environment` 提示缺少浏览器，用新标签再运行一次 `camoufox fetch`。
 
 **常驻安装**：配置里的 `command` 写 `camoufox-reverse-mcp`，不需要 `args`。浏览器仍用上面的 `uvx ... camoufox fetch` 下载，两种方式共用同一份浏览器。
 
 ```bash
-uv tool install "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.0"
+uv tool install "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.1"
 uv tool install --force "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@<新标签>"
 ```
 
@@ -183,6 +183,7 @@ uv tool install --force "git+https://github.com/WhiteNightShadow/camoufox-revers
 
 ## 更新记录
 
+- **v1.14.1**（2026-12-09）：修复 `launch_browser` 对「浏览器连通但最后一个标签页已崩溃」误报 `already_running` 并返回空 `pages` 的死循环——该状态下每个页面工具都抛 dead session，调用方在工具面上无法跳出。现在先自愈（`_heal_missing_page()` 在已有上下文补建标签页，返回 `already_running` + `healed_page=True`），自愈失败才走重建（`recovered_stale_session=True`）；`_session_is_usable()` 语义不变。[详情](docs/releases/v1.14.1.md)
 - **v1.14.0**（2026-12-07）：新增第 44 个工具 `replay_request`（重放已捕获请求并支持编辑 query / 头 / Cookie / body 及可选 `impersonate` 命名 TLS/HTTP2 指纹通道，默认禁用自动 30x 跟随并限制响应体内存）；`cookies` 新增零值泄漏的 `action="summary"`；`list_network_requests` 新增 `query_params`、`query_param_multi` 与 `full_url`；`launch_browser` / `navigate` 实时报告抓包缓冲与 `session_epoch`；`evaluate_js` 新增 `realm` 诊断与 `measure_realm` 静默开关；`trace_property_access` 新增 `script_url_pattern` 预留过滤。[详情](docs/releases/v1.14.0.md)
 - **v1.13.1**（2026-11-25）：`list_network_requests`（及 `wait_for` 请求摘要）的 `url` 预览不再静默截断——超长 URL 补 `…` 并新增 `url_truncated` / `url_length`，避免把被截掉的查询参数误判成「请求里没有这个参数」；docstring 要求读参数、签名、token 前先用 `get_network_request` 取完整 URL。[详情](docs/releases/v1.13.1.md)
 - **v1.13.0**（2026-11-24）：新增 `extract_script`（从 `fetch`+`eval` 响应 JSON 中按路径提取脚本并落盘，工具扩充为 43 个）；`evaluate_js` 新增 `output_file`（UTF-8 / Base64 安全落盘）；`cookies(action="header")` 支持按 URL/域名拼装 RFC 6265 `Cookie` 头并以 `0600` 权限落盘；`wait_for` 新增 `mode="request"` 等待已捕获请求收尾；修复死浏览器句柄误报 `already_running` 与 `rdp_debugger` 首标签页竞态。[详情](docs/releases/v1.13.0.md)
