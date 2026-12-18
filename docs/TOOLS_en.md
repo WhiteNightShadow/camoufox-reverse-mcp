@@ -14,7 +14,7 @@
 ### Browser Control
 | Tool | Description |
 |------|-------------|
-| `launch_browser` | Launch Camoufox; arguments left out use the server options; optionally select one installed version without changing active config |
+| `launch_browser` | Launch Camoufox; arguments left out use the server options; optionally select one installed version without changing active config; heals a missing page in-place when the browser is still connected (`already_running` + `healed_page=True`, preserving cookies, capture buffer, and routes) and relaunches only when the handle is dead (`recovered_stale_session=True`) |
 | `close_browser` | Close browser and release resources |
 | `navigate` | Navigate to URL (supports pre_inject_hooks, redirect_chain tracking) |
 | `reload` | Reload current page |

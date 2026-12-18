@@ -7,6 +7,7 @@ import time
 import uuid
 from collections import deque
 from typing import Any
+from weakref import WeakSet, ref as _weakref
 
 from playwright.async_api import BrowserContext, Page
 
@@ -70,6 +71,10 @@ class BrowserManager:
         self._persistent_trace_order: deque[tuple[str, dict]] = deque()
         self._nav_responses: list[dict] = []  # 最近一次 navigate 记录到的响应链路
         self._route_handlers: dict[str, Any] = {}  # 已注册的 route handler 映射
+        self._crashed_pages: WeakSet[Any] = WeakSet()
+        self._attached_pages: WeakSet[Any] = WeakSet()
+        self._recovered_stale_session = False
+        self._healed_page = False
         self._runtime_browser: dict[str, Any] | None = None
         self._trace_base_dir = None
         self._trace_max_events = 100000
@@ -83,7 +88,7 @@ class BrowserManager:
 
     @staticmethod
     def _page_is_open(page: Any) -> bool:
-        if page is None:
+        if page is None or getattr(page, "_mcp_crashed", False):
             return False
         closed = getattr(page, "is_closed", None)
         if not callable(closed):
@@ -93,16 +98,26 @@ class BrowserManager:
         except Exception:
             return True
 
+    def _is_page_usable(self, page: Any) -> bool:
+        if page is None:
+            return False
+        try:
+            if page in self._crashed_pages:
+                return False
+        except TypeError:
+            pass
+        return self._page_is_open(page)
+
     def _select_usable_page(self) -> Page | None:
         """Return an open active page, repairing active_page_name from open tabs if needed."""
         active = self.pages.get(self.active_page_name) if self.active_page_name else None
-        if self._page_is_open(active):
+        if self._is_page_usable(active):
             return active
         for name, page in list(self.pages.items()):
-            if not self._page_is_open(page):
+            if not self._is_page_usable(page):
                 self.pages.pop(name, None)
         for name, page in self.pages.items():
-            if self._page_is_open(page):
+            if self._is_page_usable(page):
                 self.active_page_name = name
                 return page
         for ctx_name, ctx in list(self.contexts.items()):
@@ -110,7 +125,7 @@ class BrowserManager:
             if not isinstance(ctx_pages, (list, tuple)):
                 continue
             for page in ctx_pages:
-                if self._page_is_open(page):
+                if self._is_page_usable(page):
                     try:
                         self._attach_listeners(page)
                     except Exception:
@@ -121,44 +136,65 @@ class BrowserManager:
                     return page
         return None
 
-    async def _session_is_usable(self) -> bool:
-        """True unless the handle is *definitively* dead.
-
-        Only a definitive signal marks the session dead: ``is_connected()``
-        returning False, or every tracked/context page reporting ``is_closed() == True``.
-        Objects without those methods (fakes, older Playwright) count as alive,
-        so this check never turns a usable session into a relaunch.
-        """
+    def _browser_is_disconnected(self) -> bool:
         if self.browser is None:
-            return False
+            return True
         probe = getattr(self.browser, "is_connected", None)
         if callable(probe):
             try:
                 if probe() is False:
-                    return False
+                    return True
             except Exception:
                 pass
+        return False
+
+    async def _session_is_usable(self) -> bool:
+        """True unless the handle is *definitively* dead.
+
+        Only a definitive signal marks the session dead: ``is_connected()``
+        returning False, or every tracked/context page being closed or crashed.
+        Objects without those methods (fakes, older Playwright) count as alive,
+        so this check never turns a usable session into a relaunch. Read-only:
+        does not mutate ``self.pages``.
+        """
+        if self._browser_is_disconnected():
+            return False
         has_any_tracked = any(p is not None for p in self.pages.values()) or any(
             bool(getattr(ctx, "pages", None)) for ctx in self.contexts.values()
         )
         if not has_any_tracked:
             return True  # nothing tracked yet; do not claim it is dead
-        return self._select_usable_page() is not None
+        if any(self._is_page_usable(p) for p in self.pages.values()):
+            return True
+        for ctx in self.contexts.values():
+            ctx_pages = getattr(ctx, "pages", None)
+            if isinstance(ctx_pages, (list, tuple)) and any(
+                self._is_page_usable(p) for p in ctx_pages
+            ):
+                return True
+        return False
 
     async def _heal_missing_page(self) -> Page | None:
         """Create a replacement page in an existing context.
 
-        A connected handle whose pages are all gone is *alive* as far as
-        :meth:`_session_is_usable` is concerned (no tracked page means "nothing
-        proves it dead"), yet every page-scoped tool raises "dead session".
-        Healing here stops ``launch_browser`` from answering ``already_running``
-        with an empty page map while the caller has no page to work with.
+        When the browser process is still connected but every page has closed or
+        crashed (whether already popped by an earlier page tool call or still
+        sitting closed/crashed in ``self.pages``), healing in-place preserves
+        context cookies, storage, network capture buffers, persistent scripts,
+        and registered routes instead of either answering ``already_running``
+        with ``pages={}`` or tearing down the live browser.
 
         Returns the new page, or ``None`` when healing is impossible (no
         context, or ``new_page`` raising for every context). Callers must treat
         ``None`` as a dead session and fall back to a real relaunch.
         """
+        ordered_contexts: list[tuple[str, BrowserContext]] = []
+        if self.active_page_name and self.active_page_name in self.contexts:
+            ordered_contexts.append((self.active_page_name, self.contexts[self.active_page_name]))
         for ctx_name, ctx in list(self.contexts.items()):
+            if ctx_name != self.active_page_name:
+                ordered_contexts.append((ctx_name, ctx))
+        for ctx_name, ctx in ordered_contexts:
             new_page = getattr(ctx, "new_page", None)
             if not callable(new_page):
                 continue
@@ -170,6 +206,14 @@ class BrowserManager:
                 self._attach_listeners(page)
             except Exception:
                 pass
+            if self._route_handlers:
+                page_route = getattr(page, "route", None)
+                if callable(page_route):
+                    for pat, handler in list(self._route_handlers.items()):
+                        try:
+                            await page_route(pat, handler)
+                        except Exception:
+                            pass
             name = ctx_name or "default"
             self.pages[name] = page
             self.active_page_name = name
@@ -179,24 +223,29 @@ class BrowserManager:
     async def launch(self, config: dict | None = None) -> dict:
         """Launch the Camoufox browser with the given or default config."""
         self._recovered_stale_session = False
-        self._healed_page = None
+        self._healed_page = False
         if self.browser is not None:
-            # A handle can be unusable in two ways: definitively dead (browser
-            # disconnected / every page closed), or connected with zero usable
-            # pages. The second case used to fall through to "already_running"
-            # with an empty page map while every page-scoped tool raised "dead
-            # session" — a loop the caller had no way to break from the tool
-            # surface. Heal the missing page first; only relaunch when healing
-            # is impossible.
-            stale = not await self._session_is_usable()
-            if not stale and self._select_usable_page() is None:
-                healed = await self._heal_missing_page()
-                if healed is not None:
-                    self._healed_page = healed
+            # Separate transport disconnection from missing usable pages on a
+            # still-connected browser. If the browser is connected and has no
+            # usable page (either because an intermediate tool already popped
+            # the dead page or because the last page crashed/closed right before
+            # launch_browser()), heal in-place first; fall back to full teardown
+            # and relaunch only when the transport disconnected or healing fails.
+            if self._browser_is_disconnected():
+                stale = True
+            else:
+                usable = await self._session_is_usable()
+                if not usable or self._select_usable_page() is None:
+                    healed = await self._heal_missing_page()
+                    if healed is not None:
+                        self._healed_page = True
+                        stale = False
+                    else:
+                        stale = True
                 else:
-                    stale = True
+                    stale = False
             if stale:
-                # The previous handle is dead (browser crashed or every page closed).
+                # The previous handle is dead (browser crashed or contexts cannot create pages).
                 # Keeping it would make every later call fail with
                 # "Target page, context or browser has been closed".
                 self._recovered_stale_session = True
@@ -218,6 +267,9 @@ class BrowserManager:
                     self._browser_instance_id = None
                     self.pages.clear()
                     self.contexts.clear()
+                    self._crashed_pages.clear()
+                    self._attached_pages.clear()
+                    self._route_handlers.clear()
                     self.active_page_name = None
         if self.browser is not None:
             pages_info = {}
@@ -234,7 +286,7 @@ class BrowserManager:
                 "capturing": self._capturing,
                 "session_epoch": self.session_epoch,
             }
-            if getattr(self, "_healed_page", None) is not None:
+            if self._healed_page:
                 # The handle was connected but had no usable page; a replacement
                 # page was created in place of a full relaunch.
                 result["healed_page"] = True
@@ -561,13 +613,67 @@ class BrowserManager:
         self._persistent_scripts = [s for s in self._persistent_scripts if s["name"] != name]
         return len(self._persistent_scripts) < before
 
+    def _on_page_crash(self, page: Any) -> None:
+        """Mark a crashed tab unusable immediately and schedule best-effort close."""
+        try:
+            self._crashed_pages.add(page)
+        except TypeError:
+            pass
+        try:
+            self._attached_pages.discard(page)
+        except TypeError:
+            pass
+        try:
+            setattr(page, "_mcp_crashed", True)
+        except Exception:
+            pass
+        close_fn = getattr(page, "close", None)
+        if callable(close_fn):
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+            if loop is not None:
+                async def _close_crashed() -> None:
+                    try:
+                        maybe_coro = close_fn()
+                        if asyncio.iscoroutine(maybe_coro):
+                            await maybe_coro
+                    except Exception:
+                        pass
+
+                loop.create_task(_close_crashed())
+
     def _attach_listeners(self, page: Page) -> None:
-        """Attach console, network, and trace-collection listeners to a page."""
-        page.on("console", self._on_console)
-        page.on("request", self._on_request)
-        page.on("response", self._on_response_async)
-        page.on("response", self._on_response_for_nav)
-        page.on("requestfailed", self._on_request_failed)
+        """Attach console, network, crash, and trace-collection listeners once per page."""
+        already_attached = getattr(page, "_mcp_listeners_attached", False)
+        if not already_attached:
+            try:
+                already_attached = page in self._attached_pages
+            except TypeError:
+                already_attached = False
+        if already_attached:
+            return
+        on = getattr(page, "on", None)
+        if not callable(on):
+            return
+        on("console", self._on_console)
+        on("request", self._on_request)
+        on("response", self._on_response_async)
+        on("response", self._on_response_for_nav)
+        on("requestfailed", self._on_request_failed)
+        try:
+            pref = _weakref(page)
+            on("crash", lambda *_args, _r=pref: (_p := _r()) is not None and self._on_page_crash(_p))
+        except TypeError:
+            on("crash", lambda *_args, _p=page: self._on_page_crash(_p))
+        try:
+            self._attached_pages.add(page)
+        except TypeError:
+            try:
+                setattr(page, "_mcp_listeners_attached", True)
+            except Exception:
+                pass
 
     def _on_console(self, msg) -> None:
         text = msg.text
@@ -810,7 +916,8 @@ class BrowserManager:
             return page
         raise RuntimeError(
             "No active page available (dead session detected). Call launch_browser() again; "
-            "it now detects the stale handle and relaunches instead of reporting already_running."
+            "it heals a missing page in-place when the browser is still connected (healed_page=True), "
+            "or relaunches when the browser handle is dead."
         )
 
     async def close(self) -> dict:
@@ -886,6 +993,9 @@ class BrowserManager:
         self._persistent_trace_order.clear()
         self._nav_responses.clear()
         self._route_handlers.clear()
+        self._crashed_pages.clear()
+        self._attached_pages.clear()
+        self._healed_page = False
         return {
             "status": "closed",
             "stale_trace_controls_removed": stale_controls_removed,

@@ -4,13 +4,12 @@
 
 v1.1.1 起每个版本的完整说明在 [docs/releases](docs/releases)，发布包在 [Releases](https://github.com/WhiteNightShadow/camoufox-reverse-mcp/releases)。
 
-## v1.14.1（2026-12-09）— `launch_browser` 不再对「有句柄但无可用标签页」报 `already_running`
+## v1.14.1（2026-12-17）— `launch_browser` 标签页缺失原地自愈（不与调用顺序耦合）
 
-- 修复 `launch_browser` 与页面级工具之间的死循环：浏览器进程仍连通、但最后一个标签页已崩溃时，`_select_usable_page()` 会把失效页从 `self.pages` 移除、上下文内也不再有标签页，`_session_is_usable()` 按既有语义返回「未死亡」（无任何可追踪页面时不判死，避免误杀刚启动会话），于是 `launch_browser` 继续返回 `already_running` 与空 `pages`，而每个页面工具都抛 `No active page available (dead session detected)`，调用方在工具面上无法跳出——唯一出路是先 `close_browser()` 再 `launch_browser()`，会连运行时状态一起丢弃
-- 新增 `BrowserManager._heal_missing_page()`：在已有上下文中调用 `new_page()` 补建标签页、重新绑定监听器并登记；`launch()` 现在先尝试自愈，成功则以 `already_running` + `healed_page=True` 返回（`pages` 带上新页面），失败才走原有的清理与重建（`recovered_stale_session=True`）
-- `_session_is_usable()` 语义未变，`test_untracked_pages_are_not_called_dead` 等既有断言继续成立；「是否真的没有页面可用」的判定放在 `launch()` 层，与该探针原本的守卫意图分离
-- 新增 5 个回归用例：连通但零页面、自愈后页面可被 `_select_usable_page()` 选中、`new_page()` 抛错时回退重建、无 `new_page` 能力时安全返回 `None`、`_session_is_usable()` 语义不变
-- 复现方式：`navigate("about:crashcontent")` 制造标签页崩溃后调 `launch_browser`——旧版本返回 `already_running` + `pages: {}`，新版本返回 `already_running` + `healed_page: true` 且页面工具立即可用
+- 修复 `launch_browser` 与页面级工具之间的死循环，并消除调用顺序差异：当浏览器进程仍连通、但最后一个标签页已崩溃或关闭时（无论此前是否先调过一次失败页面工具触发 `self.pages` 弹出，还是崩溃后直接调用 `launch_browser`），`launch()` 均优先在当前活跃上下文中原地补建标签页（`_heal_missing_page()`），重新挂载控制台/网络/崩溃监听与 `intercept_request` 路由，并以 `already_running` + `healed_page=True` 返回（完整保留 Cookie、存储、抓包缓冲、持久脚本、插桩路由与 `session_epoch`），仅在浏览器传输断开或所有上下文均无法建页时才回退完整重建（`recovered_stale_session=True`）
+- `_attach_listeners()` 改为按页面幂等挂载并新增 `"crash"` 事件监听：一旦标签页触发崩溃事件（即使 `is_closed()` 尚未翻转为 `True`），立即标记为不可用并后台尽力关闭僵尸标签页；`_session_is_usable()` 改为纯只读幂等检查，不再在 `check_environment()` 等只读探测中隐式修改 `self.pages`
+- `launch_browser` 在 `already_running` 状态下收到显式传入的启动期覆盖参数时输出明确 `warnings` 提示
+- 扩充 `tests/test_session_liveness.py` 回归测试覆盖：零页面自愈、崩溃后直接 `launch_browser` 原地自愈、`crash` 事件未关闭竞态自愈、多上下文优先活跃上下文自愈、`intercept_request` 路由迁移、`_session_is_usable()` 幂等性及工具层 `launch_browser()` 返回契约
 
 详情见 [v1.14.1](docs/releases/v1.14.1.md)。
 

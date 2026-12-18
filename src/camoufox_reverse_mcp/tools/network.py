@@ -702,11 +702,22 @@ async def intercept_request(
             return {"error": f"unknown action {action!r}; expected log/block/modify/mock/stop"}
         page = await browser_manager.get_active_page()
 
+        route_handlers = getattr(browser_manager, "_route_handlers", None)
         if action == "stop":
             if url_pattern:
+                if isinstance(route_handlers, dict):
+                    route_handlers.pop(url_pattern, None)
                 await page.unroute(url_pattern)
                 return {"status": "stopped", "pattern": url_pattern}
             else:
+                patterns = list(route_handlers.keys()) if isinstance(route_handlers, dict) else []
+                if isinstance(route_handlers, dict):
+                    route_handlers.clear()
+                for pat in patterns:
+                    try:
+                        await page.unroute(pat)
+                    except Exception:
+                        pass
                 await page.unroute("**/*")
                 return {"status": "stopped_all"}
 
@@ -791,7 +802,14 @@ async def intercept_request(
                     "timestamp": time.time() * 1000, "location": None,
                 })
 
+        if isinstance(route_handlers, dict) and url_pattern in route_handlers:
+            try:
+                await page.unroute(url_pattern)
+            except Exception:
+                pass
         await page.route(url_pattern, handler)
+        if isinstance(route_handlers, dict):
+            route_handlers[url_pattern] = handler
         result = {"status": "intercepting", "pattern": url_pattern, "action": action}
         if action == "mock":
             result["mock"] = {
