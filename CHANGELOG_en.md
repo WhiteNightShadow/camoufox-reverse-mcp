@@ -4,6 +4,15 @@
 
 Full notes for v1.1.1 and later are in [docs/releases](docs/releases) (Chinese). Packages are on [Releases](https://github.com/WhiteNightShadow/camoufox-reverse-mcp/releases).
 
+## v1.14.1 (2026-12-17) — Order-independent in-place tab healing in `launch_browser`
+
+- Fixes the dead end between `launch_browser` and page-scoped tools without depending on call order: whenever the browser process is still connected but every page has crashed or closed (whether an earlier page tool already popped `self.pages` or `launch_browser` is called immediately after `navigate("about:crashcontent")`), `launch()` heals in-place first via `BrowserManager._heal_missing_page()` (prioritizing the active context, re-attaching console/network/crash listeners and `intercept_request` routes, and returning `already_running` + `healed_page=True` while preserving cookies, storage, capture buffers, persistent scripts, instrumentation routes, and `session_epoch`), falling back to full teardown/relaunch (`recovered_stale_session=True`) only when the browser disconnected or healing fails
+- Makes `_attach_listeners()` idempotent per page and subscribes to `"crash"` events so crashed tabs whose `is_closed()` has not flipped yet are marked unusable immediately and closed best-effort; makes `_session_is_usable()` strictly read-only and idempotent so read-only probes such as `check_environment()` never mutate `self.pages`
+- Emits an explicit warning when launch-time override arguments are passed to `launch_browser` while a browser is already running
+- Expands `tests/test_session_liveness.py` covering zero-page healing, immediate post-crash healing with a still-tracked closed page, `crash`-event race healing, multi-context active-context priority, `intercept_request` route re-attachment, `_session_is_usable()` idempotency, and tool-level `launch_browser()` fields
+
+See the [Chinese release notes](docs/releases/v1.14.1.md).
+
 ## v1.14.0 (2026-12-07) — Dual-Transport Request Replay, Cookie Summaries, Structured Query Params, Session Epochs, and Realm Diagnostics
 
 - New `replay_request` tool (44 tools in total): replays captured or explicit `http(s)` requests with in-place query edits (preserving untouched parameter order, duplicates and raw encoding), case-insensitive header overrides (stripping HTTP/2 `:authority` pseudo-headers and hop-by-hop headers), cookie replacement or explicit suppression (`cookie=""` isolates from the context jar and never echoes secret values), and captured/explicit request bodies; supports `impersonate=<profile>` (optional `curl_cffi` extra) for named TLS/HTTP2 fingerprint replay with `transport` reporting `"browser"` vs `"curl_cffi:<profile>"` (refusing unknown profiles or missing `curl_cffi` with `not_sent` instead of silently falling back); defaults to `allow_redirects=False` so `30x` gates are observed directly (safe cross-origin credential stripping when enabled) and caps retained response bytes at `2 MiB`

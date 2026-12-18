@@ -109,7 +109,8 @@ async def launch_browser(
         a relaunch that leaves the buffer empty is visible immediately instead
         of looking like "the request never happened". ``session_epoch`` (int)
         identifies this browser session; evidence from different epochs must
-        not be mixed.
+        not be mixed. When a connected browser had lost every usable page,
+        in-place tab recovery sets ``healed_page=True`` on ``already_running``.
     """
     try:
         if ws_endpoint:
@@ -132,11 +133,19 @@ async def launch_browser(
             "humanize": humanize, "geoip": geoip,
             "block_images": block_images, "block_webrtc": block_webrtc,
         }
-        config.update({key: value for key, value in options.items() if value is not None})
+        passed_overrides = {key: value for key, value in options.items() if value is not None}
+        config.update(passed_overrides)
         if browser_version:
             config["browser_version"] = browser_version
         if proxy:
             config["proxy"] = {"server": proxy}
+        explicit_launch_overrides = bool(
+            passed_overrides
+            or browser_version
+            or proxy
+            or enable_trace
+            or trace_objects
+        )
         result = await browser_manager.launch(config)
 
         if result.get("status") == "already_running":
@@ -144,16 +153,23 @@ async def launch_browser(
             result["active_captures"] = browser_manager._capturing
             result["captured_requests_count"] = len(browser_manager._network_requests)
             from .instrumentation import _active_routes
-            result["active_routes"] = len(_active_routes)
+            intercept_handlers = getattr(browser_manager, "_route_handlers", None) or {}
+            result["active_routes"] = len(_active_routes) + len(intercept_handlers)
             has_residuals = (
                 len(browser_manager._persistent_scripts) > 0
                 or len(browser_manager._network_requests) > 0
                 or len(_active_routes) > 0
+                or len(intercept_handlers) > 0
             )
             if has_residuals:
                 result.setdefault("warnings", []).append(
                     "browser already running with residual state. "
                     "Call reset_browser_state() or close_browser() + launch_browser()."
+                )
+            if explicit_launch_overrides:
+                result.setdefault("warnings", []).append(
+                    "Launch-time options passed to an already-running browser were ignored; "
+                    "call close_browser() first to apply new launch options."
                 )
 
         return _with_session_state(result)
@@ -725,7 +741,20 @@ async def _reset_browser_state_impl(
                 site_count = len(_source_site_registry)
                 await _stop(None)
                 _source_site_registry.clear()
+                route_handlers = getattr(browser_manager, "_route_handlers", None)
+                intercept_patterns = list(route_handlers.keys()) if isinstance(route_handlers, dict) else []
+                if isinstance(route_handlers, dict):
+                    route_handlers.clear()
+                select_fn = getattr(browser_manager, "_select_usable_page", None)
+                active_page = select_fn() if callable(select_fn) else None
+                if active_page is not None and callable(getattr(active_page, "unroute", None)):
+                    for pat in intercept_patterns:
+                        try:
+                            await active_page.unroute(pat)
+                        except Exception:
+                            pass
                 result["instrumentation_routes_cleared"] = count
+                result["intercept_routes_cleared"] = len(intercept_patterns)
                 result["source_sites_cleared"] = site_count
             except Exception as e:
                 result["instrumentation_clear_error"] = str(e)

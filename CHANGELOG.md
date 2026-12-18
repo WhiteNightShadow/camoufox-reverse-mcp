@@ -4,6 +4,15 @@
 
 v1.1.1 起每个版本的完整说明在 [docs/releases](docs/releases)，发布包在 [Releases](https://github.com/WhiteNightShadow/camoufox-reverse-mcp/releases)。
 
+## v1.14.1（2026-12-17）— `launch_browser` 标签页缺失原地自愈（不与调用顺序耦合）
+
+- 修复 `launch_browser` 与页面级工具之间的死循环，并消除调用顺序差异：当浏览器进程仍连通、但最后一个标签页已崩溃或关闭时（无论此前是否先调过一次失败页面工具触发 `self.pages` 弹出，还是崩溃后直接调用 `launch_browser`），`launch()` 均优先在当前活跃上下文中原地补建标签页（`_heal_missing_page()`），重新挂载控制台/网络/崩溃监听与 `intercept_request` 路由，并以 `already_running` + `healed_page=True` 返回（完整保留 Cookie、存储、抓包缓冲、持久脚本、插桩路由与 `session_epoch`），仅在浏览器传输断开或所有上下文均无法建页时才回退完整重建（`recovered_stale_session=True`）
+- `_attach_listeners()` 改为按页面幂等挂载并新增 `"crash"` 事件监听：一旦标签页触发崩溃事件（即使 `is_closed()` 尚未翻转为 `True`），立即标记为不可用并后台尽力关闭僵尸标签页；`_session_is_usable()` 改为纯只读幂等检查，不再在 `check_environment()` 等只读探测中隐式修改 `self.pages`
+- `launch_browser` 在 `already_running` 状态下收到显式传入的启动期覆盖参数时输出明确 `warnings` 提示
+- 扩充 `tests/test_session_liveness.py` 回归测试覆盖：零页面自愈、崩溃后直接 `launch_browser` 原地自愈、`crash` 事件未关闭竞态自愈、多上下文优先活跃上下文自愈、`intercept_request` 路由迁移、`_session_is_usable()` 幂等性及工具层 `launch_browser()` 返回契约
+
+详情见 [v1.14.1](docs/releases/v1.14.1.md)。
+
 ## v1.14.0（2026-12-07）— 请求双通道重放、Cookie 形状摘要、结构化查询参数、会话纪元与 Realm 诊断
 
 - 新增 `replay_request`（第 44 个 MCP 工具）：重放已捕获（或显式 `url`）的请求，支持原位增删 query 参数（保留未改字段顺序、重复项与原始编码）、不区分大小写覆盖请求头（自动剔除 HTTP/2 `:authority` 等伪头与逐跳头）、替换或显式置空 Cookie（`cookie=""` 隔离浏览器上下文 Cookie jar，绝不回显 Cookie 明文）及回放/覆盖请求体；支持 `impersonate=<profile>`（可选依赖 `curl_cffi`）走命名 TLS/HTTP2 指纹通道并在 `transport` 区分 `"browser"` 与 `"curl_cffi:<profile>"`（依赖缺失或未知档位在发包前直接返回 `not_sent`，不静默回退）；默认 `allow_redirects=False` 直接观测 `30x` 门禁（显式开启重定向时自动校验 `http(s)` 目标并在跨域跳剥离 `Cookie`/`Authorization`），响应体保留上限 `2 MiB` 防内存耗尽
