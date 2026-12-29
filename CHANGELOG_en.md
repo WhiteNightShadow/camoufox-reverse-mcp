@@ -4,6 +4,18 @@
 
 Full notes for v1.1.1 and later are in [docs/releases](docs/releases) (Chinese). Packages are on [Releases](https://github.com/WhiteNightShadow/camoufox-reverse-mcp/releases).
 
+## v1.14.2 (2026-12-30) — Repository-wide file I/O root confinement and CWE-22 / CWE-59 hardening
+
+- Remediates arbitrary path traversal and out-of-root directory creation across `save_path` / `output_path` / `output_file` / `state_path` / `body_file` (#36, CWE-22 / CWE-59): `utils/evidence.py` now enforces allowed-root confinement (`configure_allowed_roots`, `get_allowed_roots`, `_canonicalize_and_confine`, `resolve_input_path`), confining all tool-controlled local file reads and writes to the server working directory by default (extensible via repeatable `--output-dir <dir>` or `CAMOUFOX_MCP_OUTPUT_DIR`, with explicit `--allow-any-path` opt-out) and removing `os.path.expandvars` expansion on caller inputs
+- Validates confinement and rejects symlinks **before** creating any parent directories or invoking browser side effects: blocks `../` traversal, outside absolute paths, symlink files, dangling symlinks, and symlinked parent directories inside allowed roots with zero `mkdir` side effects on rejected paths
+- Aligns every file-writing and file-reading tool on atomic `utils/evidence.py` primitives:
+  - `export_state(save_path, overwrite=False)` serializes `await ctx.storage_state()` in memory and writes atomically via `write_text_evidence(..., mode=0o600)` (refusing overwrites by default); `import_state(state_path)` validates input confinement and non-symlink safety before calling Playwright
+  - `scripts(action="save", overwrite=False)` (also fixing parameterized `fetch(u)` evaluation and `inline:<idx>` saving), `compare_env(output_path=..., overwrite=False)`, `instrumentation(action="rewrite_source", source_path=..., output_path=..., overwrite=False)`, `rdp_debugger(action="source", save_path=..., overwrite=False)`, `export_network_capture` (`0600` when `include_sensitive=True`), and `save_response_body` all use confined atomic writes
+  - `trace_session(action="stop", path=..., overwrite=False)` defaults to a `0600` archive under a private `0700` cache subdirectory instead of shared `/tmp` and pre-validates explicit `path` before stopping an active recording; `intercept_request` `mock_response.body_file` and `query_trace_file` enforce root confinement and `O_NOFOLLOW` / non-symlink checks
+- Thanks to [@yeanhoo](https://github.com/yeanhoo) (`petuniayan`) for reporting the `save_path` path traversal and `os.makedirs` issue (#36)
+
+See the [Chinese release notes](docs/releases/v1.14.2.md).
+
 ## v1.14.1 (2026-12-17) — Order-independent in-place tab healing in `launch_browser`
 
 - Fixes the dead end between `launch_browser` and page-scoped tools without depending on call order: whenever the browser process is still connected but every page has crashed or closed (whether an earlier page tool already popped `self.pages` or `launch_browser` is called immediately after `navigate("about:crashcontent")`), `launch()` heals in-place first via `BrowserManager._heal_missing_page()` (prioritizing the active context, re-attaching console/network/crash listeners and `intercept_request` routes, and returning `already_running` + `healed_page=True` while preserving cookies, storage, capture buffers, persistent scripts, instrumentation routes, and `session_epoch`), falling back to full teardown/relaunch (`recovered_stale_session=True`) only when the browser disconnected or healing fails

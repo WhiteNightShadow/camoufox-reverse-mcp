@@ -77,8 +77,8 @@ python -m camoufox fetch
 先安装 [uv](https://docs.astral.sh/uv/getting-started/installation/) 和 git，再在终端各运行一次：
 
 ```bash
-uvx --from "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.1" camoufox-reverse-mcp --version
-uvx --from "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.1" camoufox fetch
+uvx --from "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.2" camoufox-reverse-mcp --version
+uvx --from "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.2" camoufox fetch
 ```
 
 第一条下载依赖并确认版本，可以避免客户端首次启动时等待超时。第二条下载浏览器，保存在用户缓存目录，不随 uvx 环境清理。
@@ -92,7 +92,7 @@ uvx --from "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.
       "command": "uvx",
       "args": [
         "--from",
-        "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.1",
+        "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.2",
         "camoufox-reverse-mcp"
       ]
     }
@@ -103,18 +103,18 @@ uvx --from "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.
 Claude Code 也可以用一条命令添加：
 
 ```bash
-claude mcp add --scope user camoufox-reverse -- uvx --from "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.1" camoufox-reverse-mcp
+claude mcp add --scope user camoufox-reverse -- uvx --from "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.2" camoufox-reverse-mcp
 ```
 
 <details>
 <summary>更新版本与常驻安装</summary>
 
-**更新版本**：在 [Releases](https://github.com/WhiteNightShadow/camoufox-reverse-mcp/releases) 查看最新标签，把配置里的 `@v1.14.1` 改成新标签，再重启客户端。标签是固定的，不改就不会变。去掉 `@v1.14.1` 会在每次启动时跟随 main 的最新提交，不建议在日常使用时这样配置。如果 `check_environment` 提示缺少浏览器，用新标签再运行一次 `camoufox fetch`。
+**更新版本**：在 [Releases](https://github.com/WhiteNightShadow/camoufox-reverse-mcp/releases) 查看最新标签，把配置里的 `@v1.14.2` 改成新标签，再重启客户端。标签是固定的，不改就不会变。去掉 `@v1.14.2` 会在每次启动时跟随 main 的最新提交，不建议在日常使用时这样配置。如果 `check_environment` 提示缺少浏览器，用新标签再运行一次 `camoufox fetch`。
 
 **常驻安装**：配置里的 `command` 写 `camoufox-reverse-mcp`，不需要 `args`。浏览器仍用上面的 `uvx ... camoufox fetch` 下载，两种方式共用同一份浏览器。
 
 ```bash
-uv tool install "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.1"
+uv tool install "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.2"
 uv tool install --force "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@<新标签>"
 ```
 
@@ -167,6 +167,8 @@ uv tool install --force "git+https://github.com/WhiteNightShadow/camoufox-revers
 | `--locale <语言>` | 浏览器语言，例如 `zh-CN`，默认 `auto` |
 | `--block-images` | 不加载图片 |
 | `--block-webrtc` | 禁用 WebRTC |
+| `--output-dir <目录>` | 额外允许的文件读写根目录（可重复指定；默认仅允许当前工作目录，也可设 `CAMOUFOX_MCP_OUTPUT_DIR`） |
+| `--allow-any-path` | 关闭文件读写目录边界限制（仍拒绝符号链接，默认不建议开启） |
 | `--version` | 输出版本后退出 |
 
 > **注意**：调用 `launch_browser` 时传了的参数优先，没传的沿用这里的启动参数。
@@ -183,6 +185,7 @@ uv tool install --force "git+https://github.com/WhiteNightShadow/camoufox-revers
 
 ## 更新记录
 
+- **v1.14.2**（2026-12-30）：安全加固（修复 #36，CWE-22 / CWE-59）——全量文件读写工具统一接入 `utils/evidence.py` 目录边界与符号链接防护，默认将本地读写严格限制在服务工作目录（可通过 `--output-dir <目录>` 扩充），在创建任何父目录之前拦截 `../` 目录穿越、外部绝对路径、符号链接文件及符号链接父目录，默认禁止静默覆盖已有文件（`overwrite=False`），并将 `export_state`、含敏感数据的 `export_network_capture` 与 `trace_session` 落盘权限收紧为 `0600`。[详情](docs/releases/v1.14.2.md)
 - **v1.14.1**（2026-12-17）：修复 `launch_browser` 在「浏览器仍连通但所有标签页均已崩溃/关闭」时的死循环与调用顺序依赖——现在统一优先在活跃上下文原地补建标签页并迁移监听与路由（返回 `already_running` + `healed_page=True`，完整保留 Cookie、抓包缓冲与 `session_epoch`），新增页面 `"crash"` 事件即时标记与僵尸标签页清理，并保证 `_session_is_usable()` 纯只读幂等；仅当传输断开或无法建页时才回退完整重建（`recovered_stale_session=True`）。[详情](docs/releases/v1.14.1.md)
 - **v1.14.0**（2026-12-07）：新增第 44 个工具 `replay_request`（重放已捕获请求并支持编辑 query / 头 / Cookie / body 及可选 `impersonate` 命名 TLS/HTTP2 指纹通道，默认禁用自动 30x 跟随并限制响应体内存）；`cookies` 新增零值泄漏的 `action="summary"`；`list_network_requests` 新增 `query_params`、`query_param_multi` 与 `full_url`；`launch_browser` / `navigate` 实时报告抓包缓冲与 `session_epoch`；`evaluate_js` 新增 `realm` 诊断与 `measure_realm` 静默开关；`trace_property_access` 新增 `script_url_pattern` 预留过滤。[详情](docs/releases/v1.14.0.md)
 - **v1.13.1**（2026-11-25）：`list_network_requests`（及 `wait_for` 请求摘要）的 `url` 预览不再静默截断——超长 URL 补 `…` 并新增 `url_truncated` / `url_length`，避免把被截掉的查询参数误判成「请求里没有这个参数」；docstring 要求读参数、签名、token 前先用 `get_network_request` 取完整 URL。[详情](docs/releases/v1.13.1.md)
@@ -201,6 +204,7 @@ uv tool install --force "git+https://github.com/WhiteNightShadow/camoufox-revers
 - [@dsaw1111](https://github.com/dsaw1111) — Camoufox 152 版本差距与 PropertyTracer 升级需求
 - [@chung1912](https://github.com/chung1912) — `uvx` 安装建议与 `uv tool install` 配置
 - [@tunguyen1993](https://github.com/tunguyen1993) — `hook_jsvmp_interpreter` 的 `script_url` 转义问题与修复建议
+- [@yeanhoo](https://github.com/yeanhoo)（`petuniayan`）— `save_path` 路径穿越与自动建目录风险报告（#36）
 
 ## 反馈 / 交流
 

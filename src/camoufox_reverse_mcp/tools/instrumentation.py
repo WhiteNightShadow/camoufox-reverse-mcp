@@ -115,6 +115,7 @@ async def instrumentation(
     source: str | None = None,
     source_path: str | None = None,
     output_path: str | None = None,
+    overwrite: bool = False,
 ) -> dict:
     """JSVMP source-level instrumentation (v0.9.0 unified).
 
@@ -226,10 +227,12 @@ async def instrumentation(
         on_oversized: For "install" — "selective" (require filters), "skip",
             or "force" (full rewrite anyway). Default "selective".
         source: For "rewrite_source" — JS text to rewrite.
-        source_path: For "rewrite_source" — local JS file to rewrite.
+        source_path: For "rewrite_source" — local JS file inside workspace / --output-dir.
         output_path: For "rewrite_source" — where to write the rewritten JS
             (must differ from source_path); with include_source_site the site
             map goes to `<output_path>.sites.json`.
+        overwrite: For "rewrite_source" — replace an existing output_path
+            (and `<output_path>.sites.json`) when True (default False).
 
     Returns:
         dict with action-specific results. "log" also returns seq, dropped
@@ -286,6 +289,7 @@ async def instrumentation(
             filter_object_names=filter_object_names,
             include_source_site=include_source_site,
             inject=inject, inject_validate=inject_validate,
+            overwrite=overwrite,
         )
     else:
         return {"error": f"unknown action: {action}. Use install/log/stop/reload/status/rewrite_source"}
@@ -519,8 +523,15 @@ def _rewrite_text(src: str, *, mode: str, tag: str, rewrite_member_access: bool,
 def _rewrite_source(*, source, source_path, output_path, mode, tag, rewrite_member_access,
                     rewrite_calls, tap_stage_calls, max_rewrites, fallback_on_error,
                     filter_property_names, filter_object_names, include_source_site,
-                    inject=None, inject_validate=True) -> dict:
+                    inject=None, inject_validate=True, overwrite=False) -> dict:
     """rewrite_source: the install rewrite, applied to local text or a file."""
+    from ..utils.evidence import (
+        _canonicalize_and_confine,
+        resolve_input_path,
+        resolve_output_path,
+        write_text_evidence,
+    )
+
     try:
         if (source is None) == (source_path is None):
             return {"error": "pass exactly one of source (JS text) or source_path (a file)"}
@@ -535,7 +546,7 @@ def _rewrite_source(*, source, source_path, output_path, mode, tag, rewrite_memb
                         "inject_problems": problems}
         in_path = None
         if source_path is not None:
-            in_path = pathlib.Path(source_path).expanduser().resolve()
+            in_path = resolve_input_path(source_path, must_exist=True, label="source_path")
             raw = in_path.read_bytes()
             try:
                 src = raw.decode("utf-8")
@@ -543,9 +554,18 @@ def _rewrite_source(*, source, source_path, output_path, mode, tag, rewrite_memb
                 src = raw.decode("latin-1")
         else:
             src = source
-        out_path = pathlib.Path(output_path).expanduser().resolve() if output_path else None
-        if out_path is not None and in_path is not None and out_path == in_path:
-            return {"error": "output_path must differ from source_path; the original is kept"}
+        out_path = None
+        if output_path:
+            out_path, _ = _canonicalize_and_confine(output_path, label="output_path")
+            if in_path is not None and out_path == in_path:
+                return {"error": "output_path must differ from source_path; the original is kept"}
+            out_path = resolve_output_path(output_path, overwrite=overwrite, create_parents=False)
+            if include_source_site:
+                resolve_output_path(
+                    str(out_path.with_name(out_path.name + ".sites.json")),
+                    overwrite=overwrite,
+                    create_parents=False,
+                )
 
         outcome = _rewrite_text(
             src, mode=mode, tag=tag, rewrite_member_access=rewrite_member_access,
@@ -595,17 +615,25 @@ def _rewrite_source(*, source, source_path, output_path, mode, tag, rewrite_memb
         result["output_bytes"] = len(rewritten.encode("utf-8"))
         result["log_location"] = "globalThis.__mcp_vmp_log (window.__mcp_vmp_log in a browser)"
         if out_path is not None:
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            out_path.write_text(rewritten, encoding="utf-8", newline="")
-            result["output_path"] = str(out_path)
+            out_meta = write_text_evidence(str(out_path), rewritten, overwrite=overwrite)
+            result["output_path"] = out_meta["path"]
             if include_source_site:
                 sites_path = out_path.with_name(out_path.name + ".sites.json")
-                sites_path.write_text(json.dumps({
-                    "source_id": rewrite_stats.get("source_id"),
-                    "source_sha256": rewrite_stats.get("source_sha256"),
-                    "offset_unit": "unicode_code_point", "range_semantics": "half_open",
-                    "sites": sites}, ensure_ascii=False), encoding="utf-8")
-                result["source_sites_path"] = str(sites_path)
+                sites_meta = write_text_evidence(
+                    str(sites_path),
+                    json.dumps(
+                        {
+                            "source_id": rewrite_stats.get("source_id"),
+                            "source_sha256": rewrite_stats.get("source_sha256"),
+                            "offset_unit": "unicode_code_point",
+                            "range_semantics": "half_open",
+                            "sites": sites,
+                        },
+                        ensure_ascii=False,
+                    ),
+                    overwrite=overwrite,
+                )
+                result["source_sites_path"] = sites_meta["path"]
                 result["source_site_count"] = len(sites)
         else:
             if result["output_bytes"] > _INLINE_REWRITE_LIMIT:

@@ -609,7 +609,13 @@ async def query_trace_file(
         return {"mode": "error", "reason": "invalid limit or bucket_ms"}
     if filter_kind and filter_kind.lower() not in {"get", "set", "call"}:
         return {"mode": "error", "reason": "filter_kind must be get, set, or call"}
-    path = Path(file_path).expanduser().resolve()
+    raw_path = Path(file_path).expanduser()
+    if raw_path.is_symlink():
+        return {
+            "mode": "error",
+            "reason": "file_path must not be a symlink",
+        }
+    path = raw_path.resolve()
     if not path.exists():
         return {"mode": "error", "reason": f"File not found: {file_path}"}
     allowed = False

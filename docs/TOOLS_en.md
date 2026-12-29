@@ -28,12 +28,12 @@
 | Tool | Description |
 |------|-------------|
 | `evaluate_js` | Evaluate JS in the compatible isolated world or an explicit page main world/frame; pass `output_file` (`output_encoding="utf8"` / `"base64"`) to persist large strings or binary blobs directly to disk and return preview + `sha256` |
-| `trace_session(action)` | Playwright trace recording: `start` (screenshots/snapshots/sources), `stop` writes a `.zip` to open in trace.playwright.dev or `playwright show-trace`, `status` reports state. Records the default browser context; relaunching the browser loses an unfinished recording |
+| `trace_session(action)` | Playwright trace recording: `start` (screenshots/snapshots/sources), `stop` writes a `0600` `.zip` (confined to the workspace or `--output-dir` with `overwrite=False` by default when `path` is given, or into a private `0700` cache directory when omitted), `status` reports state. Records the default browser context; relaunching the browser loses an unfinished recording |
 
 ### Script Analysis
 | Tool | Description |
 |------|-------------|
-| `scripts(action)` | Script management: `list` / `get` source / `save` to local file |
+| `scripts(action)` | Script management: `list` / `get` source / `save` inside workspace or `--output-dir` (external URLs and `inline:<index>`, `overwrite=False` by default) |
 | `search_code` | Search keyword (`script_url=None` for all scripts, or specify URL for single-script with auto char-mode for minified files) |
 
 ### Hooking & Tracing
@@ -142,7 +142,7 @@ instrumentation(
 |------|-------------|
 | `cookies(action)` | Cookie management: `get` / `summary` (read-only shape: name, value length, domain, path, httpOnly, secure, expires_in — never the value) / `header` (RFC 6265-scoped `Cookie` header export by `url`/`domain`, with `0600` `output_file` persistence and redacted inline header) / `set` / `delete` |
 | `get_storage` | Get localStorage / sessionStorage |
-| `export_state` / `import_state` | Save / restore full browser state |
+| `export_state` / `import_state` | Save (`0600` atomic write, `overwrite=False` by default) / restore full browser state (confined to workspace or `--output-dir`, rejecting symlinks) |
 
 ### Verification & Environment
 | Tool | Description |

@@ -203,21 +203,34 @@ async def get_storage(storage_type: str = "local") -> dict:
 
 
 @mcp.tool()
-async def export_state(save_path: str) -> dict:
+async def export_state(save_path: str, overwrite: bool = False) -> dict:
     """Export the complete browser state (cookies + storage) to a JSON file.
 
     Args:
-        save_path: Local file path to save the state JSON.
+        save_path: Local file path inside the workspace (or --output-dir) to save
+            the state JSON. Written atomically with 0600 permissions; symlinks and
+            paths outside allowed roots are rejected before creating directories.
+        overwrite: Replace an existing regular file when True (default False).
 
     Returns:
-        dict with status and the save path.
+        dict with status, canonical path, byte count, and sha256.
     """
+    import json
+    from ..utils.evidence import resolve_output_path, write_text_evidence
+
     try:
+        resolve_output_path(save_path, overwrite=overwrite, create_parents=False)
         page = await browser_manager.get_active_page()
         ctx = page.context
-        os.makedirs(os.path.dirname(os.path.abspath(save_path)), exist_ok=True)
-        await ctx.storage_state(path=save_path)
-        return {"status": "exported", "path": save_path}
+        state = await ctx.storage_state()
+        payload = json.dumps(state, ensure_ascii=False, indent=2)
+        meta = write_text_evidence(save_path, payload, overwrite=overwrite, mode=0o600)
+        return {
+            "status": "exported",
+            "path": meta["path"],
+            "bytes": meta["bytes"],
+            "sha256": meta["sha256"],
+        }
     except Exception as e:
         return {"error": str(e)}
 
@@ -227,14 +240,17 @@ async def import_state(state_path: str) -> dict:
     """Import browser state from a JSON file by creating a new context.
 
     Args:
-        state_path: Path to the state JSON file (exported by export_state).
+        state_path: Path to the state JSON file inside the workspace (or --output-dir).
 
     Returns:
         dict with status and the new context name.
     """
+    from ..utils.evidence import resolve_input_path
+
     try:
+        resolved = resolve_input_path(state_path, must_exist=False, label="state_path")
         await browser_manager._ensure_browser()
-        ctx = await browser_manager.browser.new_context(storage_state=state_path)
+        ctx = await browser_manager.browser.new_context(storage_state=str(resolved))
         ctx_name = f"imported_{len(browser_manager.contexts)}"
         browser_manager.contexts[ctx_name] = ctx
         for script in browser_manager._persistent_scripts:
@@ -243,7 +259,7 @@ async def import_state(state_path: str) -> dict:
         browser_manager._attach_listeners(page)
         browser_manager.pages[ctx_name] = page
         browser_manager.active_page_name = ctx_name
-        return {"status": "imported", "context": ctx_name, "path": state_path}
+        return {"status": "imported", "context": ctx_name, "path": str(resolved)}
     except Exception as e:
         return {"error": str(e)}
 

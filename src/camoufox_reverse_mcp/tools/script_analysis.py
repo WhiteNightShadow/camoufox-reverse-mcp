@@ -4,6 +4,7 @@ import json as _json
 import os
 
 from ..server import mcp, browser_manager
+from ..utils.evidence import resolve_output_path, write_text_evidence
 
 
 @mcp.tool()
@@ -11,6 +12,7 @@ async def scripts(
     action: str,
     url: str | None = None,
     save_path: str | None = None,
+    overwrite: bool = False,
 ) -> dict | list | str:
     """Script inspection (v0.9.0 unified).
 
@@ -23,7 +25,8 @@ async def scripts(
                    use "inline:<index>" for inline scripts)
           "save" — save script source to local file (requires url + save_path)
         url: Script URL or "inline:<index>" (required for "get" and "save").
-        save_path: Local file path (required for "save").
+        save_path: Local file path inside workspace / --output-dir (required for "save").
+        overwrite: Replace an existing regular file on action="save" (default False).
 
     Returns:
         For "list": list of script info dicts.
@@ -42,7 +45,7 @@ async def scripts(
             return {"error": "url is required for action='save'"}
         if not save_path:
             return {"error": "save_path is required for action='save'"}
-        return await _save_script(url, save_path)
+        return await _save_script(url, save_path, overwrite=overwrite)
     else:
         return {"error": f"unknown action: {action}. Use list/get/save"}
 
@@ -120,37 +123,63 @@ async def _get_script_source(url: str) -> str:
     try:
         page = await browser_manager.get_active_page()
         if url.startswith("inline:"):
-            idx = int(url.split(":")[1])
-            source = await page.evaluate(f"""() => {{
-                const scripts = document.querySelectorAll('script');
-                return scripts[{idx}] ? scripts[{idx}].textContent : null;
-            }}""")
+            idx = int(url.split(":", 1)[1])
+            source = await page.evaluate(
+                """(i) => {
+                    const scripts = document.querySelectorAll('script');
+                    return scripts[i] ? scripts[i].textContent : null;
+                }""",
+                idx,
+            )
             return source or f"Inline script at index {idx} not found"
         else:
-            source = await page.evaluate(f"""async () => {{
-                try {{
-                    const resp = await fetch("{url}");
-                    return await resp.text();
-                }} catch(e) {{
-                    return "Fetch error: " + e.message;
-                }}
-            }}""")
+            source = await page.evaluate(
+                """async (u) => {
+                    try {
+                        const resp = await fetch(u);
+                        return await resp.text();
+                    } catch (e) {
+                        return "Fetch error: " + e.message;
+                    }
+                }""",
+                url,
+            )
             return source
     except Exception as e:
         return f"Error: {e}"
 
 
-async def _save_script(url: str, save_path: str) -> dict:
+async def _save_script(url: str, save_path: str, *, overwrite: bool = False) -> dict:
     try:
+        resolve_output_path(save_path, overwrite=overwrite, create_parents=False)
         page = await browser_manager.get_active_page()
-        source = await page.evaluate(f"""async () => {{
-            const resp = await fetch("{url}");
-            return await resp.text();
-        }}""")
-        os.makedirs(os.path.dirname(os.path.abspath(save_path)), exist_ok=True)
-        with open(save_path, "w", encoding="utf-8") as f:
-            f.write(source)
-        return {"status": "saved", "path": save_path, "size": len(source)}
+        if url.startswith("inline:"):
+            idx = int(url.split(":", 1)[1])
+            source = await page.evaluate(
+                """(i) => {
+                    const scripts = document.querySelectorAll('script');
+                    return scripts[i] ? scripts[i].textContent : null;
+                }""",
+                idx,
+            )
+            if source is None:
+                return {"error": f"Inline script at index {idx} not found"}
+        else:
+            source = await page.evaluate(
+                """async (u) => {
+                    const resp = await fetch(u);
+                    return await resp.text();
+                }""",
+                url,
+            )
+        meta = write_text_evidence(save_path, source, overwrite=overwrite)
+        return {
+            "status": "saved",
+            "path": meta["path"],
+            "size": len(source),
+            "bytes": meta["bytes"],
+            "sha256": meta["sha256"],
+        }
     except Exception as e:
         return {"error": str(e)}
 

@@ -579,31 +579,40 @@ _MOCK_CONTENT_TYPES = {
 
 
 def resolve_mock_body_file(value) -> tuple[Path | None, str | None]:
-    """Resolve `mock_response.body_file`; relative paths use the server workdir."""
+    """Resolve and confine `mock_response.body_file`; relative paths use the server workdir."""
+    from ..utils.evidence import _canonicalize_and_confine
+
     if not isinstance(value, str) or not value.strip():
         return None, "mock_response.body_file must be a non-empty path string"
-    path = Path(value).expanduser()
-    if not path.is_absolute():
-        path = Path.cwd() / path
     try:
-        path = path.resolve()
-    except OSError:
-        pass
-    return path, None
+        canonical, _ = _canonicalize_and_confine(value, label="mock_response.body_file")
+    except ValueError as exc:
+        return None, str(exc)
+    return canonical, None
 
 
 def read_mock_body_file(path: Path, max_bytes: int | None = None) -> tuple[str | None, str | None]:
     """Read a regular UTF-8 mock body file within `max_bytes`; return `(text, error)`."""
     import os
     import stat
+    from ..utils.evidence import _canonicalize_and_confine
 
     limit = MAX_MOCK_BODY_BYTES if max_bytes is None else max_bytes
     try:
-        if path.is_dir():
+        try:
+            canonical, _ = _canonicalize_and_confine(str(path), label="mock_response.body_file")
+        except ValueError as exc:
+            return None, str(exc)
+        if canonical.is_dir():
             # Windows raises PermissionError on os.open() for a directory; check first.
-            return None, f"mock_response.body_file is a directory: {path}"
-        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-        fd = os.open(path, flags)
+            return None, f"mock_response.body_file is a directory: {canonical}"
+        flags = (
+            os.O_RDONLY
+            | getattr(os, "O_NONBLOCK", 0)
+            | getattr(os, "O_BINARY", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+        )
+        fd = os.open(canonical, flags)
         try:
             st = os.fstat(fd)
             if stat.S_ISDIR(st.st_mode):
@@ -849,8 +858,11 @@ async def export_network_capture(
         work. For a settled snapshot call network_capture(stop, wait_timeout_ms).
     """
     try:
+        from ..utils.evidence import resolve_output_path, write_text_evidence
+
         if include_body and not include_sensitive:
             return {"error": "include_body requires include_sensitive=True"}
+        resolve_output_path(save_path, overwrite=False, create_parents=False)
         rows = []
         for entry in browser_manager._network_requests:
             if url_filter and url_filter not in entry["url"]:
@@ -880,12 +892,14 @@ async def export_network_capture(
         if not include_sensitive:
             payload["capture"] = {**status, "pattern": "[REDACTED]"}
         encoded = json.dumps(payload, ensure_ascii=False, indent=2)
-        path = Path(save_path).expanduser().resolve()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        # Exclusive create prevents accidentally destroying another capture.
-        with path.open("x", encoding="utf-8") as stream:
-            stream.write(encoded)
-        return {"status": "exported", "path": str(path), "count": len(rows),
+        # Exclusive atomic create prevents overwriting existing files or following symlinks.
+        meta = write_text_evidence(
+            save_path,
+            encoded,
+            overwrite=False,
+            mode=0o600 if include_sensitive else 0o644,
+        )
+        return {"status": "exported", "path": meta["path"], "count": len(rows),
                 "schema_version": 1, "redacted": not include_sensitive,
                 "capture": payload["capture"]}
     except Exception as exc:
@@ -949,6 +963,9 @@ async def save_response_body(request_id: int, save_path: str, allow_partial: boo
         new sample intentionally; this tool never triggers a new request.
     """
     try:
+        from ..utils.evidence import resolve_output_path, write_bytes_evidence
+
+        resolve_output_path(save_path, overwrite=False, create_parents=False)
         entry = next((r for r in browser_manager._network_requests if r["id"] == request_id), None)
         if entry is None:
             return {"error": f"Request ID {request_id} not found"}
@@ -962,14 +979,10 @@ async def save_response_body(request_id: int, save_path: str, allow_partial: boo
             return {"error": "Captured body is truncated; use a new intentional capture or explicitly allow_partial",
                     "partial": True, "original_bytes": entry.get("response_body_total_bytes")}
         data = body.encode(encoding)
-        import hashlib
-        path = Path(save_path).expanduser().resolve()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("xb") as stream:
-            stream.write(data)
-        return {"status": "saved", "request_id": request_id, "path": str(path),
+        meta = write_bytes_evidence(save_path, data, overwrite=False)
+        return {"status": "saved", "request_id": request_id, "path": meta["path"],
                 "bytes_saved": len(data), "original_bytes": entry.get("response_body_total_bytes"),
-                "sha256": hashlib.sha256(data).hexdigest(), "partial": partial,
+                "sha256": meta["sha256"], "partial": partial,
                 "content_type": (entry.get("response_headers") or {}).get("content-type")}
     except Exception as exc:
         return {"error": str(exc)}

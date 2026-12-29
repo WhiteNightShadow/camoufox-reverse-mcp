@@ -4,6 +4,18 @@
 
 v1.1.1 起每个版本的完整说明在 [docs/releases](docs/releases)，发布包在 [Releases](https://github.com/WhiteNightShadow/camoufox-reverse-mcp/releases)。
 
+## v1.14.2（2026-12-30）— 全量文件 I/O 目录边界约束与 CWE-22 / CWE-59 安全加固
+
+- 统一修复 `save_path` / `output_path` / `output_file` / `state_path` / `body_file` 路径穿越与越界建目录问题（#36，CWE-22 / CWE-59）：`utils/evidence.py` 新增 `configure_allowed_roots`、`get_allowed_roots`、`_canonicalize_and_confine` 与 `resolve_input_path`，默认将所有工具级本地文件读写严格限制在服务启动工作目录内（支持启动参数 `--output-dir <目录>` 重复扩充白名单目录或环境变量 `CAMOUFOX_MCP_OUTPUT_DIR`，显式 `--allow-any-path` 才放开根目录边界），同时移除对工具入参的 `os.path.expandvars` 展开
+- 先校验再建目录与全链路反符号链接：在调用任何 `mkdir(parents=True)` 或触发浏览器执行前，先行校验目标真实规范路径处于白名单根目录之内，并拒绝符号链接目标、悬空符号链接及白名单目录内的符号链接父目录穿越；拒绝路径绝不在磁盘创建任何目录残留
+- 全量落盘与读取工具对齐安全原子 I/O：
+  - `export_state(save_path, overwrite=False)` 改为内存提取 `ctx.storage_state()` 后经 `write_text_evidence(..., mode=0o600)` 原子写入并默认拒绝覆盖已有文件；`import_state(state_path)` 前置校验白名单边界与非符号链接
+  - `scripts(action="save", overwrite=False)`（同步修复 `url` 参数化求值并支持 `inline:<idx>` 脚本保存）、`compare_env(output_path=..., overwrite=False)`、`instrumentation(action="rewrite_source", source_path=..., output_path=..., overwrite=False)`、`rdp_debugger(action="source", save_path=..., overwrite=False)`、`export_network_capture`（`include_sensitive=True` 时 `0600`）与 `save_response_body` 全部统一走 `utils/evidence.py` 原子写入
+  - `trace_session(action="stop", path=..., overwrite=False)` 在缺省 `path` 时改存至 `0700` 私有缓存子目录并以 `0600` 落盘，指定 `path` 时在停止录制前完成边界校验并通过同目录临时文件原子替换；`intercept_request` 的 `mock_response.body_file` 与 `query_trace_file` 同步增加白名单边界与 `O_NOFOLLOW` / 非符号链接校验
+- 感谢 [@yeanhoo](https://github.com/yeanhoo)（`petuniayan`）报告 `export_state` 的 `save_path` 路径穿越与自动建目录风险（#36）
+
+详情见 [v1.14.2](docs/releases/v1.14.2.md)。
+
 ## v1.14.1（2026-12-17）— `launch_browser` 标签页缺失原地自愈（不与调用顺序耦合）
 
 - 修复 `launch_browser` 与页面级工具之间的死循环，并消除调用顺序差异：当浏览器进程仍连通、但最后一个标签页已崩溃或关闭时（无论此前是否先调过一次失败页面工具触发 `self.pages` 弹出，还是崩溃后直接调用 `launch_browser`），`launch()` 均优先在当前活跃上下文中原地补建标签页（`_heal_missing_page()`），重新挂载控制台/网络/崩溃监听与 `intercept_request` 路由，并以 `already_running` + `healed_page=True` 返回（完整保留 Cookie、存储、抓包缓冲、持久脚本、插桩路由与 `session_epoch`），仅在浏览器传输断开或所有上下文均无法建页时才回退完整重建（`recovered_stale_session=True`）

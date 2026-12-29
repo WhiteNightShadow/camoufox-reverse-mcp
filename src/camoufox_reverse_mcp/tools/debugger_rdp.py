@@ -310,6 +310,17 @@ def _sync_dispatch(action: str, kw: dict) -> dict:
         return {"total": len(srcs), "sources": out}
 
     if action == "source":
+        if kw["save_path"]:
+            from ..utils.evidence import resolve_output_path, write_text_evidence
+
+            try:
+                resolve_output_path(
+                    kw["save_path"],
+                    overwrite=bool(kw.get("overwrite", False)),
+                    create_parents=False,
+                )
+            except (ValueError, OSError) as exc:
+                raise RdpError(str(exc)) from exc
         matches = dbg.resolve_sources(kw["source"] or None, kw["source_url"] or None,
                                       kw["url_substr"] or None,
                                       kw["url_pattern"] or None)
@@ -326,10 +337,15 @@ def _sync_dispatch(action: str, kw: dict) -> dict:
         if replaced:
             out["lone_surrogates_replaced"] = replaced
         if kw["save_path"]:
-            target_path = str(_expand(kw["save_path"]))
-            with open(target_path, "w", encoding="utf-8", newline="") as handle:
-                handle.write(text)
-            out["saved"] = target_path
+            try:
+                meta = write_text_evidence(
+                    kw["save_path"],
+                    text,
+                    overwrite=bool(kw.get("overwrite", False)),
+                )
+            except (ValueError, OSError) as exc:
+                raise RdpError(str(exc)) from exc
+            out["saved"] = meta["path"]
         else:
             out["head"] = text[:400]
         if got.get("truncated"):
@@ -535,6 +551,7 @@ async def rdp_debugger(
     on_next: bool = False,
     require_frame: bool = True,
     save_path: str = "",
+    overwrite: bool = False,
     max_chars: int = 4_000_000,
     max_items: int = 200,
     source: str = "",
@@ -600,7 +617,8 @@ async def rdp_debugger(
         method: xhr_breakpoint 的 HTTP 方法，"ANY" 表示全部；"remove" 视为移除。
         on_next: interrupt 是否暂停在下一个语句（发送字符串 "onNext"）。
         require_frame: wait_paused 是否要求带 frame（interrupt 空闲暂停时 frame 可能为 null）。
-        save_path: source 落盘路径。
+        save_path: source 落盘路径（限定在工作目录或 --output-dir 内，拒绝符号链接）。
+        overwrite: source 指定 save_path 时是否允许覆盖已存在的常规文件（默认 False）。
         max_chars: source/evaluate 最多取多少字符（UTF-16 码元计，超过会显式提示）。
         max_items: sources / breakable_lines 返回条数上限。
         source: source actor（set_breakpoint 用它走 sourceId，可断 eval / new Function）。
@@ -629,7 +647,7 @@ async def rdp_debugger(
               condition=condition, frame_actor=frame_actor, expression=expression,
               direction=direction, timeout_ms=timeout_ms, path=path, method=method,
               on_next=on_next, require_frame=require_frame, save_path=save_path,
-              max_chars=max_chars, max_items=max_items, source=source,
+              overwrite=overwrite, max_chars=max_chars, max_items=max_items, source=source,
               source_url=source_url, url_pattern=url_pattern, find=find,
               occurrence=occurrence, remove_all=remove_all, remove=remove,
               unix_socket=unix_socket, socket_path=socket_path)

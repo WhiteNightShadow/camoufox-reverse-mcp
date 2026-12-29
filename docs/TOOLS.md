@@ -28,12 +28,12 @@
 | 工具 | 说明 |
 |------|------|
 | `evaluate_js` | 执行 JS 表达式；默认隔离上下文，可显式选择主世界和目标 Frame；传 `output_file`（`output_encoding="utf8"` / `"base64"`）可把大字符串或二进制载荷直接安全落盘并返回摘要与 `sha256` |
-| `trace_session(action)` | Playwright 会话录制：`start` 开始（screenshots/snapshots/sources）、`stop` 导出 `.zip`（可用 trace.playwright.dev 或 `playwright show-trace` 打开）、`status` 查看状态。只记录默认浏览器上下文；重新启动浏览器后未停止的录制会丢失 |
+| `trace_session(action)` | Playwright 会话录制：`start` 开始（screenshots/snapshots/sources）、`stop` 导出 `0600` `.zip`（传 `path` 时限制在工作目录或 `--output-dir` 内且默认 `overwrite=False`，缺省写入 `0700` 私有缓存目录）、`status` 查看状态。只记录默认浏览器上下文；重新启动浏览器后未停止的录制会丢失 |
 
 ### 脚本分析
 | 工具 | 说明 |
 |------|------|
-| `scripts(action)` | 脚本管理：`list` 列出 / `get` 获取源码 / `save` 保存到本地 |
+| `scripts(action)` | 脚本管理：`list` 列出 / `get` 获取源码 / `save` 保存到工作目录或 `--output-dir` 内（支持外链与 `inline:<index>`，默认 `overwrite=False`） |
 | `search_code` | 搜索关键词（`script_url=None` 全量搜索，指定 URL 则单脚本搜索，自动检测压缩文件用字符级上下文） |
 
 ### Hook 与追踪
@@ -132,7 +132,7 @@ instrumentation(
 |------|------|
 | `cookies(action)` | Cookie 管理：`get` / `summary`（只读摘要：name、值长度、domain、path、httpOnly、secure、expires_in，**不含值**） / `header`（按 URL/域名拼装 RFC 6265 `Cookie` 请求头，支持 `output_file` `0600` 落盘且不在上下文回显明文） / `set` / `delete` |
 | `get_storage` | 获取 localStorage / sessionStorage |
-| `export_state` / `import_state` | 导出 / 导入完整浏览器状态 |
+| `export_state` / `import_state` | 导出（`0600` 原子写入，默认 `overwrite=False`） / 导入完整浏览器状态（路径均限定在工作目录或 `--output-dir` 内并拒绝符号链接） |
 
 ### 验证与环境
 | 工具 | 说明 |

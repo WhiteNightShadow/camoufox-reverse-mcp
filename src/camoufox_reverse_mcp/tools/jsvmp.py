@@ -219,6 +219,7 @@ async def compare_env(
     properties: list[str] | None = None,
     output_path: str | None = None,
     sections: list[str] | None = None,
+    overwrite: bool = False,
 ) -> dict:
     """Collect the browser environment for comparison with Node.js/jsdom.
 
@@ -242,19 +243,26 @@ async def compare_env(
 
     Args:
         properties: Extra expressions to evaluate, e.g. ["navigator.oscpu"].
-        output_path: File for the full bundle; omit for the summary.
+        output_path: File inside workspace / --output-dir for the full bundle;
+            omit for the summary.
         sections: Limit the bundle to these sections (default all):
             navigator, screen, window, css, canvas, webgl, audio, storage,
             iframe, timing.
+        overwrite: Replace an existing regular file when output_path is set
+            (default False).
 
     Returns:
         dict with categorized environment data, or the bundle's path/summary.
     """
+    from ..utils.evidence import resolve_output_path, write_text_evidence
+
     try:
         if sections:
             unknown = [name for name in sections if name not in ENV_SECTIONS]
             if unknown:
                 return {"error": f"unknown sections {unknown}; choose from {list(ENV_SECTIONS)}"}
+        if output_path:
+            resolve_output_path(output_path, overwrite=overwrite, create_parents=False)
         page = await browser_manager.get_active_page()
         opts = {"full": bool(output_path), "sections": list(sections or []),
                 "custom": list(properties or [])}
@@ -274,17 +282,15 @@ async def compare_env(
             "page": (data.get("window") or {}).get("location"),
             **data,
         }
-        path = pathlib.Path(output_path).expanduser().resolve()
-        path.parent.mkdir(parents=True, exist_ok=True)
         text = json.dumps(bundle, ensure_ascii=False, indent=1)
-        path.write_text(text, encoding="utf-8")
+        meta = write_text_evidence(output_path, text, overwrite=overwrite)
         nav = data.get("navigator") or {}
         canvas = data.get("canvas") or {}
         webgl = data.get("webgl") or {}
         css = data.get("css") or {}
         return {
-            "output_path": str(path),
-            "bytes": len(text.encode("utf-8")),
+            "output_path": meta["path"],
+            "bytes": meta["bytes"],
             "sections": [k for k in ENV_SECTIONS if k in data],
             "summary": {
                 "userAgent": (nav.get("userAgent") or {}).get("value"),
