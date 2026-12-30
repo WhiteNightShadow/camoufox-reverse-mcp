@@ -99,8 +99,8 @@ class RdpError(RuntimeError):
 # ---------------------------------------------------------------- 小工具
 
 def _expand(path: str | os.PathLike) -> Path:
-    """支持 `~/...` 与 `$HOME/...`，review #14。"""
-    return Path(os.path.expandvars(str(path))).expanduser()
+    """展开 `~/...` 用户目录，不展开环境变量以防泄露进程环境。"""
+    return Path(str(path)).expanduser()
 
 
 def _error_of(reply) -> dict | None:

@@ -4,6 +4,18 @@
 
 v1.1.1 起每个版本的完整说明在 [docs/releases](docs/releases)，发布包在 [Releases](https://github.com/WhiteNightShadow/camoufox-reverse-mcp/releases)。
 
+## v1.14.3（2026-12-30）— 纵深路径安全加固：全深度反符号链接、`.git` 写保护、零越界信息探测与 `O_NOFOLLOW` 预读
+
+- 全深度词法祖先反符号链接/Junction 与 `.git` 元目录防护（跟进 #36 与 #37，CWE-22 / CWE-59 / CWE-73）：`utils/evidence.py` 改为按词法边界逐级回溯校验全部已存在祖先组件（阻断指向白名单根目录或上级目录再反弹回工作区的二阶符号链接及 Windows NTFS Junction，同时在 macOS 下正常兼容 `--output-dir /tmp`），禁止任何工具读写 `.git` 元数据目录（含大小写不敏感 `.GIT` 与 Windows 尾点/空格变体），并拦截尾随路径分隔符、`.`/`..` 伪文件名与 Windows NTFS 备用数据流（ADS）
+- 消除越界探测侧信道与 `expandvars` 残留：越界路径在完成根目录包含判定前不再回显解析后的 `realpath` 目标或暴露宿主机文件存在性/权限差异；`debugger_rdp_tools._expand` 同步移除 `os.path.expandvars` 展开；CLI 启动时即时校验 `--output-dir` 与 `CAMOUFOX_MCP_OUTPUT_DIR` 合法性
+- `import_state`、`query_trace_file`、`trace_session` 与原子覆盖写加固：
+  - `import_state(state_path)` 改为在调用 `_ensure_browser()` 前经 `read_bytes_evidence`（`O_RDONLY | O_NOFOLLOW` + `fstat` 常规文件校验）将状态 JSON 读入内存并校验顶层 `dict` 后直接传入 `new_context(storage_state=state_dict)`，消除缺失文件误拉起浏览器与路径传递 TOCTOU
+  - `query_trace_file` 限定在私有 `CACHE_DIR` 追踪缓存目录内，先做零磁盘探测的词法边界校验，再逐层拒绝符号链接并通过 `property_trace.load_events` 的 `O_NOFOLLOW` + `fstat` 安全读取
+  - `trace_session(action="stop")` 兼容严格 Schema 客户端传入 `path=""` 回退默认私有缓存路径，预创建失败时保留活动录制状态；`write_bytes_evidence(..., overwrite=True)` 改用 `os.open(O_CREAT | O_EXCL | O_NOFOLLOW)` 创建同目录临时文件，线程安全地遵循进程 `umask` 并保留已有文件的严格权限；`extract_script` 与 `instrumentation(action="rewrite_source")` 补齐预校验无空目录残留与双文件大小前置校验
+- 感谢 [@TianYu-0829](https://github.com/TianYu-0829) 报告 `compare_env` 文件写入边界问题（#37）
+
+详情见 [v1.14.3](docs/releases/v1.14.3.md)。
+
 ## v1.14.2（2026-12-30）— 全量文件 I/O 目录边界约束与 CWE-22 / CWE-59 安全加固
 
 - 统一修复 `save_path` / `output_path` / `output_file` / `state_path` / `body_file` 路径穿越与越界建目录问题（#36，CWE-22 / CWE-59）：`utils/evidence.py` 新增 `configure_allowed_roots`、`get_allowed_roots`、`_canonicalize_and_confine` 与 `resolve_input_path`，默认将所有工具级本地文件读写严格限制在服务启动工作目录内（支持启动参数 `--output-dir <目录>` 重复扩充白名单目录或环境变量 `CAMOUFOX_MCP_OUTPUT_DIR`，显式 `--allow-any-path` 才放开根目录边界），同时移除对工具入参的 `os.path.expandvars` 展开

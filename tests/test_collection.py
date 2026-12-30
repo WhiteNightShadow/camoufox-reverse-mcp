@@ -264,7 +264,9 @@ async def test_close_disables_capture_before_browser_teardown(manager):
     assert not manager._network_requests and not manager._request_entries
 
 
-async def test_imported_context_installs_hooks_before_first_page(monkeypatch):
+async def test_imported_context_installs_hooks_before_first_page(monkeypatch, tmp_path):
+    fixture = tmp_path / 'fixture-state.json'
+    fixture.write_text('{"cookies": [], "origins": []}', encoding='utf-8')
     manager = BrowserManager()
     manager._persistent_scripts = [{'name':'fixture', 'content':'window.fixture = true;'}]
     order = []
@@ -276,5 +278,5 @@ async def test_imported_context_installs_hooks_before_first_page(monkeypatch):
     context = SimpleNamespace(add_init_script=init_script, new_page=new_page)
     manager.browser = SimpleNamespace(new_context=AsyncMock(return_value=context))
     monkeypatch.setattr(storage, 'browser_manager', manager)
-    result = await storage.import_state('fixture-state.json')
+    result = await storage.import_state(str(fixture))
     assert result['status'] == 'imported' and order == ['init','page']

@@ -31,7 +31,6 @@ from ..server import mcp
 from ..debugger_rdp_tools import (
     FireFoxDebugger,
     RdpError,
-    _expand,
     _sanitize_surrogates,
     glob_match,
     make_unix_socket_path,

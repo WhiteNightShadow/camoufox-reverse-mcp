@@ -137,9 +137,10 @@ async def instrumentation(
                       (was: get_instrumentation_status)
           "rewrite_source" — apply the same rewrite to local JS without a
                       browser: give `source` (text) or `source_path`, and
-                      `output_path` for anything larger than ~100KB. The
-                      output runs in Node/vm/jsdom too; events collect in
-                      globalThis.__mcp_vmp_log. No size limit applies.
+                      `output_path` for anything larger than ~100KB (up to
+                      50 MiB evidence output ceiling). The output runs in
+                      Node/vm/jsdom too; events collect in
+                      globalThis.__mcp_vmp_log.
         url_pattern: For "install"/"stop" — glob pattern matching VMP script URLs.
         mode: For "install"/"rewrite_source" — "ast" (esprima then local
             bundled Acorn) or "regex" (conservative whole-program subset;
@@ -526,9 +527,11 @@ def _rewrite_source(*, source, source_path, output_path, mode, tag, rewrite_memb
                     inject=None, inject_validate=True, overwrite=False) -> dict:
     """rewrite_source: the install rewrite, applied to local text or a file."""
     from ..utils.evidence import (
+        MAX_EVIDENCE_BYTES,
         _canonicalize_and_confine,
-        resolve_input_path,
+        read_bytes_evidence,
         resolve_output_path,
+        sanitize_surrogates,
         write_text_evidence,
     )
 
@@ -546,8 +549,7 @@ def _rewrite_source(*, source, source_path, output_path, mode, tag, rewrite_memb
                         "inject_problems": problems}
         in_path = None
         if source_path is not None:
-            in_path = resolve_input_path(source_path, must_exist=True, label="source_path")
-            raw = in_path.read_bytes()
+            in_path, raw = read_bytes_evidence(source_path, label="source_path")
             try:
                 src = raw.decode("utf-8")
             except UnicodeDecodeError:
@@ -555,14 +557,21 @@ def _rewrite_source(*, source, source_path, output_path, mode, tag, rewrite_memb
         else:
             src = source
         out_path = None
+        out_existed_before = False
         if output_path:
-            out_path, _ = _canonicalize_and_confine(output_path, label="output_path")
+            out_path, out_st = _canonicalize_and_confine(output_path, label="output_path")
+            out_existed_before = out_st is not None
             if in_path is not None and out_path == in_path:
                 return {"error": "output_path must differ from source_path; the original is kept"}
             out_path = resolve_output_path(output_path, overwrite=overwrite, create_parents=False)
             if include_source_site:
+                sites_candidate = out_path.with_name(out_path.name + ".sites.json")
+                if in_path is not None and sites_candidate == in_path:
+                    return {
+                        "error": "output_path sidecar (.sites.json) must differ from source_path"
+                    }
                 resolve_output_path(
-                    str(out_path.with_name(out_path.name + ".sites.json")),
+                    str(sites_candidate),
                     overwrite=overwrite,
                     create_parents=False,
                 )
@@ -615,24 +624,45 @@ def _rewrite_source(*, source, source_path, output_path, mode, tag, rewrite_memb
         result["output_bytes"] = len(rewritten.encode("utf-8"))
         result["log_location"] = "globalThis.__mcp_vmp_log (window.__mcp_vmp_log in a browser)"
         if out_path is not None:
+            clean_rewritten, _ = sanitize_surrogates(rewritten)
+            if len(clean_rewritten.encode("utf-8")) > MAX_EVIDENCE_BYTES:
+                raise ValueError(
+                    f"rewritten output exceeds limit of {MAX_EVIDENCE_BYTES} bytes"
+                )
+            sites_payload = None
+            if include_source_site:
+                sites_payload = json.dumps(
+                    {
+                        "source_id": rewrite_stats.get("source_id"),
+                        "source_sha256": rewrite_stats.get("source_sha256"),
+                        "offset_unit": "unicode_code_point",
+                        "range_semantics": "half_open",
+                        "sites": sites,
+                    },
+                    ensure_ascii=False,
+                )
+                clean_sites, _ = sanitize_surrogates(sites_payload)
+                if len(clean_sites.encode("utf-8")) > MAX_EVIDENCE_BYTES:
+                    raise ValueError(
+                        f"source_sites sidecar exceeds limit of {MAX_EVIDENCE_BYTES} bytes"
+                    )
             out_meta = write_text_evidence(str(out_path), rewritten, overwrite=overwrite)
             result["output_path"] = out_meta["path"]
-            if include_source_site:
+            if include_source_site and sites_payload is not None:
                 sites_path = out_path.with_name(out_path.name + ".sites.json")
-                sites_meta = write_text_evidence(
-                    str(sites_path),
-                    json.dumps(
-                        {
-                            "source_id": rewrite_stats.get("source_id"),
-                            "source_sha256": rewrite_stats.get("source_sha256"),
-                            "offset_unit": "unicode_code_point",
-                            "range_semantics": "half_open",
-                            "sites": sites,
-                        },
-                        ensure_ascii=False,
-                    ),
-                    overwrite=overwrite,
-                )
+                try:
+                    sites_meta = write_text_evidence(
+                        str(sites_path),
+                        sites_payload,
+                        overwrite=overwrite,
+                    )
+                except Exception:
+                    if not out_existed_before:
+                        try:
+                            out_path.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                    raise
                 result["source_sites_path"] = sites_meta["path"]
                 result["source_site_count"] = len(sites)
         else:

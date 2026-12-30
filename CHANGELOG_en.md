@@ -4,6 +4,18 @@
 
 Full notes for v1.1.1 and later are in [docs/releases](docs/releases) (Chinese). Packages are on [Releases](https://github.com/WhiteNightShadow/camoufox-reverse-mcp/releases).
 
+## v1.14.3 (2026-12-30) — Defense-in-depth file I/O hardening: full-ancestor symlink walk, `.git` protection, zero-oracle errors, and `O_NOFOLLOW` pre-reads
+
+- Full lexical-ancestor symlink/junction rejection and `.git` metadata protection (follow-up for #36 & #37, CWE-22 / CWE-59 / CWE-73): `utils/evidence.py` now walks up to the lexical root boundary without short-circuiting on `realpath` equality (blocking root-pointing and ancestor-bounce symlinks as well as Windows NTFS junctions, while supporting macOS `--output-dir /tmp`), blocks reads/writes inside `.git` directories (case-insensitive and Windows trailing-dot/space normalized), and rejects trailing directory separators, `.`/`..` leaf segments, and Windows NTFS alternate data streams (ADS)
+- Eliminates out-of-root disclosure oracles and residual `expandvars`: out-of-root errors no longer echo resolved external symlink targets or leak permission/existence differences; `debugger_rdp_tools._expand` drops `os.path.expandvars`; `__main__.py` validates `--output-dir` and `CAMOUFOX_MCP_OUTPUT_DIR` eagerly at startup
+- `import_state`, `query_trace_file`, `trace_session`, and atomic overwrite hardening:
+  - `import_state(state_path)` reads and validates the JSON object in memory via `read_bytes_evidence` (`O_RDONLY | O_NOFOLLOW` + `fstat`) **before** `_ensure_browser()` and passes `storage_state=state_dict` to Playwright, eliminating browser-launch side effects on missing files and path-level TOCTOU
+  - `query_trace_file` enforces zero-disk lexical `CACHE_DIR` confinement first, walks in-cache ancestors for symlinks, and opens JSONL files with `O_NOFOLLOW` + `fstat` in `property_trace.load_events`
+  - `trace_session(action="stop")` preserves `path=""` default-archive compatibility and keeps active recordings intact on pre-stop errors; `write_bytes_evidence(..., overwrite=True)` uses `os.open(O_CREAT | O_EXCL | O_NOFOLLOW)` to honor process `umask` and preserve existing restrictive modes thread-safely; `extract_script` and `instrumentation(action="rewrite_source")` prevent premature parent creation and partial sidecar writes
+- Thanks to [@TianYu-0829](https://github.com/TianYu-0829) for reporting the `compare_env` file-write confinement issue (#37)
+
+See the [Chinese release notes](docs/releases/v1.14.3.md).
+
 ## v1.14.2 (2026-12-30) — Repository-wide file I/O root confinement and CWE-22 / CWE-59 hardening
 
 - Remediates arbitrary path traversal and out-of-root directory creation across `save_path` / `output_path` / `output_file` / `state_path` / `body_file` (#36, CWE-22 / CWE-59): `utils/evidence.py` now enforces allowed-root confinement (`configure_allowed_roots`, `get_allowed_roots`, `_canonicalize_and_confine`, `resolve_input_path`), confining all tool-controlled local file reads and writes to the server working directory by default (extensible via repeatable `--output-dir <dir>` or `CAMOUFOX_MCP_OUTPUT_DIR`, with explicit `--allow-any-path` opt-out) and removing `os.path.expandvars` expansion on caller inputs

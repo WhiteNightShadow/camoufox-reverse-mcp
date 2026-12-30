@@ -384,12 +384,33 @@ def load_events(
     limit: int | None = None,
     max_bytes: int | None = None,
 ) -> list[dict]:
+    import stat as _stat
+    from .utils.evidence import _is_link_or_junction
+
     events = []
-    if not jsonl_path.exists():
+    if _is_link_or_junction(jsonl_path):
+        raise ValueError(f"{jsonl_path} is a symlink")
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    try:
+        fd = os.open(str(jsonl_path), flags)
+    except FileNotFoundError:
         return events
+    try:
+        st = os.fstat(fd)
+        if not _stat.S_ISREG(st.st_mode):
+            os.close(fd)
+            raise ValueError(f"{jsonl_path} is not a regular file")
+        f = os.fdopen(fd, "rb")
+    except Exception:
+        raise
     file_pid, session_id = _trace_file_identity(jsonl_path)
     bytes_read = 0
-    with open(jsonl_path, "rb") as f:
+    with f:
         for raw_line in f:
             if limit is not None and len(events) >= limit:
                 break

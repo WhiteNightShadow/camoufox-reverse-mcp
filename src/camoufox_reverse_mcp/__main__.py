@@ -14,7 +14,12 @@ from . import __version__
 from .server import mcp
 from ._playwright_patch import patch_playwright_pageerror
 from ._stdio_guard import reserve_stdout_for_protocol
-from .utils.evidence import _env_allow_any, _env_extra_roots, configure_allowed_roots
+from .utils.evidence import (
+    _env_allow_any,
+    _env_extra_root_strings,
+    configure_allowed_roots,
+    get_allowed_roots,
+)
 
 
 def main():
@@ -51,12 +56,19 @@ def main():
     args = parser.parse_args()
 
     allow_any = bool(args.allow_any_path or _env_allow_any())
-    if allow_any:
-        configure_allowed_roots(None, allow_any=True)
-    elif args.output_dir:
-        configure_allowed_roots([os.getcwd(), *args.output_dir, *_env_extra_roots()], allow_any=False)
-    else:
-        configure_allowed_roots(None, allow_any=False)
+    try:
+        if allow_any:
+            configure_allowed_roots(None, allow_any=True)
+        elif args.output_dir is not None:
+            configure_allowed_roots(
+                [os.getcwd(), *args.output_dir, *_env_extra_root_strings()],
+                allow_any=False,
+            )
+        else:
+            configure_allowed_roots(None, allow_any=False)
+            get_allowed_roots()
+    except ValueError as exc:
+        parser.error(str(exc))
 
     # Fix the Playwright Firefox-driver pageError crash (issue #5) before the
     # browser is ever launched. No-op on Playwright versions without the bug.

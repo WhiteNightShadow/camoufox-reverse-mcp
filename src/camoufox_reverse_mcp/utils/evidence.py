@@ -11,35 +11,81 @@ from __future__ import annotations
 
 import hashlib
 import os
+import secrets
 import stat
-import tempfile
+import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 MAX_EVIDENCE_BYTES = 50 * 1024 * 1024  # 50 MiB safety ceiling
 URL_PREVIEW_CHARS = 200
 
-_ALLOWED_ROOTS: list[Path] | None = None
+
+class _AllowedRoot(NamedTuple):
+    lexical: Path
+    canonical: Path
+
+
+_ALLOWED_ROOTS: list[_AllowedRoot] | None = None
 _ALLOW_ANY_PATH: bool = False
 
 
-def _normalize_root(raw: str | Path) -> Path:
+def _is_link_or_junction(p: Path) -> bool:
+    try:
+        st = os.lstat(p)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    is_junc = getattr(os.path, "isjunction", None)
+    if is_junc is not None:
+        try:
+            return bool(is_junc(str(p)))
+        except OSError:
+            return False
+    return False
+
+
+def _is_macos_system_symlink(p: Path) -> bool:
+    return sys.platform == "darwin" and p in (Path("/var"), Path("/tmp"), Path("/etc"))
+
+
+def _is_vcs_component(part: str) -> bool:
+    cleaned = part.rstrip(". ") if os.name == "nt" else part
+    return cleaned.lower() == ".git"
+
+
+def _normalize_root_entry(raw: str | Path) -> _AllowedRoot:
     text = str(raw).strip()
     if not text or "\x00" in text:
         raise ValueError("allowed root directory must be a non-empty path without NUL bytes")
-    expanded = os.path.abspath(os.path.expanduser(text))
-    return Path(os.path.realpath(expanded))
+    try:
+        expanded = Path(os.path.abspath(os.path.expanduser(text)))
+        if os.path.lexists(expanded) and not os.path.exists(expanded):
+            raise ValueError(f"allowed root directory is a dangling symlink: {expanded}")
+        canonical = Path(os.path.realpath(expanded))
+        if os.path.exists(canonical):
+            st = os.lstat(canonical)
+            if not stat.S_ISDIR(st.st_mode):
+                raise ValueError(f"allowed root path is not a directory: {expanded}")
+    except OSError as exc:
+        raise ValueError(f"allowed root directory {text!r} is invalid: {exc.strerror or exc}") from exc
+    return _AllowedRoot(lexical=expanded, canonical=canonical)
 
 
-def _env_extra_roots() -> list[Path]:
+def _normalize_root(raw: str | Path) -> Path:
+    return _normalize_root_entry(raw).canonical
+
+
+def _env_extra_root_strings() -> list[str]:
     raw = os.environ.get("CAMOUFOX_MCP_OUTPUT_DIR", "").strip()
     if not raw:
         return []
-    roots: list[Path] = []
-    for item in raw.split(os.pathsep):
-        if item.strip():
-            roots.append(_normalize_root(item))
-    return roots
+    return [item.strip() for item in raw.split(os.pathsep) if item.strip()]
+
+
+def _env_extra_roots() -> list[Path]:
+    return [_normalize_root(item) for item in _env_extra_root_strings()]
 
 
 def _env_allow_any() -> bool:
@@ -66,33 +112,65 @@ def configure_allowed_roots(
     if roots is None:
         _ALLOWED_ROOTS = None
     else:
-        normalized: list[Path] = []
+        normalized: list[_AllowedRoot] = []
         seen: set[Path] = set()
         for item in roots:
-            root = _normalize_root(item)
-            if root not in seen:
-                seen.add(root)
-                normalized.append(root)
+            entry = _normalize_root_entry(item)
+            if entry.canonical not in seen:
+                seen.add(entry.canonical)
+                normalized.append(entry)
         _ALLOWED_ROOTS = normalized
 
 
-def get_allowed_roots() -> tuple[list[Path], bool]:
-    """Return ``(allowed_roots, allow_any)`` currently active for path validation."""
+def _get_allowed_root_entries() -> tuple[list[_AllowedRoot], bool]:
     if _ALLOW_ANY_PATH or (_ALLOWED_ROOTS is None and _env_allow_any()):
         return [], True
     if _ALLOWED_ROOTS is not None:
         return list(_ALLOWED_ROOTS), False
-    roots: list[Path] = [_normalize_root(os.getcwd())]
-    seen = set(roots)
-    for extra in _env_extra_roots():
-        if extra not in seen:
-            seen.add(extra)
-            roots.append(extra)
-    return roots, False
+    entries: list[_AllowedRoot] = [_normalize_root_entry(os.getcwd())]
+    seen: set[Path] = {entries[0].canonical}
+    for extra in _env_extra_root_strings():
+        entry = _normalize_root_entry(extra)
+        if entry.canonical not in seen:
+            seen.add(entry.canonical)
+            entries.append(entry)
+    return entries, False
+
+
+def get_allowed_roots() -> tuple[list[Path], bool]:
+    """Return ``(allowed_roots, allow_any)`` currently active for path validation."""
+    entries, allow_any = _get_allowed_root_entries()
+    return [entry.canonical for entry in entries], allow_any
 
 
 def _is_within_root(target: Path, root: Path) -> bool:
     return target == root or root in target.parents
+
+
+def _validate_raw_path_syntax(path: str, *, label: str) -> str:
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError(f"{label} is empty")
+    if "\x00" in path:
+        raise ValueError(f"{label} contains NUL byte")
+    stripped = path.strip()
+    if stripped.endswith("/") or (os.name == "nt" and stripped.endswith("\\")):
+        raise ValueError(f"{label} must not end with a directory separator")
+    seps = "/\\" if os.name == "nt" else "/"
+    tail_seg = stripped.replace("\\", "/").rsplit("/", 1)[-1] if os.name == "nt" else stripped.rsplit("/", 1)[-1]
+    if tail_seg in (".", ".."):
+        raise ValueError(f"{label} must name a file, not {tail_seg!r}")
+    if os.name == "nt":
+        if len(stripped) >= 2 and stripped[1] == ":" and (len(stripped) == 2 or stripped[2] not in seps):
+            raise ValueError(f"{label} must not use Windows drive-relative syntax or NTFS streams")
+    return stripped
+
+
+def _outside_roots_error(label: str, raw_path: str, entries: list[_AllowedRoot]) -> ValueError:
+    allowed_desc = ", ".join(str(e.canonical) for e in entries) or "<none>"
+    return ValueError(
+        f"{label} {raw_path!r} resolves outside allowed directory roots ({allowed_desc}); "
+        f"use a path inside the workspace or pass --output-dir <dir> when starting camoufox-reverse-mcp"
+    )
 
 
 def _canonicalize_and_confine(
@@ -101,82 +179,92 @@ def _canonicalize_and_confine(
     label: str = "output path",
 ) -> tuple[Path, os.stat_result | None]:
     """Canonicalize ``path`` without creating directories, enforce allow-roots and reject symlinks."""
-    if not isinstance(path, str) or not path.strip():
-        raise ValueError(f"{label} is empty")
-    if "\x00" in path:
-        raise ValueError(f"{label} contains NUL byte")
+    stripped = _validate_raw_path_syntax(path, label=label)
 
     # Never call os.path.expandvars on tool arguments (avoids environment variable probing).
-    lexical = Path(os.path.abspath(os.path.expanduser(path.strip())))
+    expanded_str = os.path.abspath(os.path.expanduser(stripped))
+    if os.name == "nt" and ":" in os.path.splitdrive(expanded_str)[1]:
+        raise ValueError(f"{label} must not contain NTFS alternate data stream syntax")
+    lexical = Path(expanded_str)
 
-    try:
-        leaf_st = os.lstat(lexical)
-    except (FileNotFoundError, NotADirectoryError):
-        leaf_st = None
+    entries, allow_any = _get_allowed_root_entries()
 
-    if leaf_st is not None and stat.S_ISLNK(leaf_st.st_mode):
-        raise ValueError(f"{lexical} is a symlink; refusing to follow symlinks for {label}")
-
-    cur = lexical.parent
-    missing_parts: list[str] = [lexical.name]
+    cur = lexical
+    missing_parts: list[str] = []
     while True:
         try:
-            cur_st = os.lstat(cur)
+            os.lstat(cur)
             break
         except (FileNotFoundError, NotADirectoryError):
             if cur.parent == cur:
-                cur_st = None
                 break
             missing_parts.append(cur.name)
             cur = cur.parent
+        except OSError as exc:
+            if not allow_any:
+                approx = Path(os.path.realpath(lexical))
+                if not any(_is_within_root(approx, e.canonical) for e in entries):
+                    raise _outside_roots_error(label, path, entries) from exc
+            raise ValueError(f"{label} cannot be resolved: {exc.strerror or exc}") from exc
 
-    if cur_st is not None and stat.S_ISLNK(cur_st.st_mode) and not os.path.exists(cur):
-        raise ValueError(f"{cur} is a dangling symlink directory; refusing {label}")
-
-    real_cur = Path(os.path.realpath(cur))
+    try:
+        real_cur = Path(os.path.realpath(cur))
+    except OSError as exc:
+        raise ValueError(f"{label} cannot be resolved: {exc.strerror or exc}") from exc
     canonical = real_cur.joinpath(*reversed(missing_parts))
 
-    roots, allow_any = get_allowed_roots()
+    best_entry: _AllowedRoot | None = None
     if not allow_any:
-        matched_roots = [root for root in roots if _is_within_root(canonical, root)]
-        if not matched_roots:
-            allowed_desc = ", ".join(str(r) for r in roots) or "<none>"
-            raise ValueError(
-                f"{label} {path!r} resolves to {str(canonical)!r}, outside allowed directory "
-                f"roots ({allowed_desc}); use a path inside the workspace or pass "
-                f"--output-dir <dir> when starting camoufox-reverse-mcp"
-            )
-        # Reject symlinked parent directories strictly inside the matched allowed root
-        # while tolerating OS-level root symlinks above it (e.g. macOS /var -> /private/var).
-        best_root = max(matched_roots, key=lambda r: len(r.parts))
-        probe = cur
-        while True:
-            probe_real = Path(os.path.realpath(probe))
-            if probe_real == best_root or not _is_within_root(probe_real, best_root):
-                break
-            try:
-                pst = os.lstat(probe)
-            except OSError:
-                pst = None
-            if pst is not None and stat.S_ISLNK(pst.st_mode):
-                raise ValueError(
-                    f"{probe} is a symlink directory; refusing to traverse symlinks for {label}"
-                )
-            if probe.parent == probe:
-                break
-            probe = probe.parent
+        matched = [e for e in entries if _is_within_root(canonical, e.canonical)]
+        if not matched:
+            raise _outside_roots_error(label, path, entries)
+        # Prefer an entry that lexically contains cur (e.g. macOS --output-dir /tmp), then deepest canonical root.
+        lex_matched = [
+            e for e in matched if _is_within_root(cur, e.canonical) or _is_within_root(cur, e.lexical)
+        ]
+        pool = lex_matched or matched
+        best_entry = max(pool, key=lambda e: len(e.canonical.parts))
+        rel_parts = canonical.relative_to(best_entry.canonical).parts
+        if any(_is_vcs_component(p) for p in rel_parts) or any(_is_vcs_component(p) for p in missing_parts):
+            raise ValueError(f"{label} refuses to access VCS metadata directory '.git'")
     else:
-        if cur_st is not None and stat.S_ISLNK(cur_st.st_mode):
+        if any(_is_vcs_component(p) for p in canonical.parts) or any(_is_vcs_component(p) for p in lexical.parts):
+            raise ValueError(f"{label} refuses to access VCS metadata directory '.git'")
+
+    # Now that containment is confirmed (or allow_any=True), check for symlinks/junctions
+    # from cur all the way up to the lexical stop boundary (never breaking on realpath equality).
+    stop_at: Path | None = None
+    if not allow_any and best_entry is not None:
+        if _is_within_root(cur, best_entry.canonical):
+            stop_at = best_entry.canonical
+        elif _is_within_root(cur, best_entry.lexical):
+            stop_at = best_entry.lexical
+
+    probe = cur
+    while True:
+        if stop_at is not None and probe == stop_at:
+            break
+        if _is_link_or_junction(probe) and not _is_macos_system_symlink(probe):
+            if probe == lexical:
+                raise ValueError(f"{probe} is a symlink; refusing to follow symlinks for {label}")
             raise ValueError(
-                f"{cur} is a symlink directory; refusing to traverse symlinks for {label}"
+                f"{probe} is a symlink directory; refusing to traverse symlinks for {label}"
             )
+        if probe.parent == probe:
+            break
+        probe = probe.parent
+
+    if os.path.lexists(cur) and not os.path.exists(cur):
+        raise ValueError(f"{cur} is a dangling symlink; refusing {label}")
 
     try:
         canonical_st = os.lstat(canonical)
     except (FileNotFoundError, NotADirectoryError):
         canonical_st = None
+    except OSError as exc:
+        raise ValueError(f"{label} cannot be accessed: {exc.strerror or exc}") from exc
 
-    if canonical_st is not None and stat.S_ISLNK(canonical_st.st_mode):
+    if canonical_st is not None and (stat.S_ISLNK(canonical_st.st_mode) or _is_link_or_junction(canonical)):
         raise ValueError(f"{canonical} is a symlink; refusing to follow symlinks for {label}")
 
     return canonical, canonical_st
@@ -256,13 +344,54 @@ def resolve_input_path(
             raise FileNotFoundError(f"{label} not found: {target}")
         return target
 
-    if stat.S_ISLNK(st.st_mode):
+    if stat.S_ISLNK(st.st_mode) or _is_link_or_junction(target):
         raise ValueError(f"{target} is a symlink; refusing to follow symlinks for {label}")
     if stat.S_ISDIR(st.st_mode):
         raise IsADirectoryError(f"{target} is a directory, not a file")
     if not stat.S_ISREG(st.st_mode):
         raise ValueError(f"{target} is not a regular file")
     return target
+
+
+def read_bytes_evidence(
+    path: str,
+    *,
+    label: str = "input path",
+    max_bytes: int | None = None,
+) -> tuple[Path, bytes]:
+    """Confine and read a regular file without following symlinks (O_NOFOLLOW + fstat)."""
+    target = resolve_input_path(path, must_exist=True, label=label)
+    if _is_link_or_junction(target):
+        raise ValueError(f"{target} is a symlink; refusing to follow symlinks for {label}")
+    limit = MAX_EVIDENCE_BYTES if max_bytes is None else max_bytes
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    fd = os.open(str(target), flags)
+    try:
+        st = os.fstat(fd)
+        if stat.S_ISDIR(st.st_mode):
+            raise IsADirectoryError(f"{target} is a directory, not a file")
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{target} is not a regular file")
+        if st.st_size > limit:
+            raise ValueError(f"{label} is {st.st_size} bytes, exceeding limit of {limit} bytes")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, min(65536, limit - total + 1))
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > limit:
+                raise ValueError(f"{label} exceeds limit of {limit} bytes")
+            chunks.append(chunk)
+        return target, b"".join(chunks)
+    finally:
+        os.close(fd)
 
 
 def write_bytes_evidence(
@@ -279,19 +408,20 @@ def write_bytes_evidence(
     raw = bytes(data)
     limit = MAX_EVIDENCE_BYTES if max_bytes is None else max_bytes
     if len(raw) > limit:
-        raise ValueError(f"output payload is {len(raw)} bytes, exceeding limit of {limit} bytes")
+        raise ValueError(f"output data is {len(raw)} bytes, exceeding limit of {limit} bytes")
 
     target = resolve_output_path(path, overwrite=overwrite, create_parents=True)
 
+    open_flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_EXCL
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+
     if not overwrite:
-        flags = (
-            os.O_WRONLY
-            | os.O_CREAT
-            | os.O_EXCL
-            | getattr(os, "O_NOFOLLOW", 0)
-            | getattr(os, "O_BINARY", 0)
-        )
-        fd = os.open(str(target), flags, mode)
+        fd = os.open(str(target), open_flags, mode)
         try:
             view = memoryview(raw)
             written = 0
@@ -310,25 +440,26 @@ def write_bytes_evidence(
             os.close(fd)
     else:
         # Re-check leaf via lstat right before atomic temp-file replacement so
-        # we never follow a symlink or clobber a directory/FIFO.
+        # we never follow a symlink or clobber a directory/FIFO, and preserve
+        # restrictive file modes / process umask thread-safely via os.open.
         try:
             st = os.lstat(target)
         except FileNotFoundError:
             st = None
         if st is not None:
-            if stat.S_ISLNK(st.st_mode):
+            if stat.S_ISLNK(st.st_mode) or _is_link_or_junction(target):
                 raise ValueError(f"{target} is a symlink; refusing to overwrite symlink")
             if stat.S_ISDIR(st.st_mode):
                 raise IsADirectoryError(f"{target} is a directory, not a file")
             if not stat.S_ISREG(st.st_mode):
                 raise ValueError(f"{target} is not a regular file")
+            effective_mode = mode & (stat.S_IMODE(st.st_mode) | 0o600)
+        else:
+            effective_mode = mode
 
-        fd, tmp_path = tempfile.mkstemp(prefix=".mcp_ev_", dir=str(target.parent))
+        tmp_path = str(target.parent / f".mcp_ev_{secrets.token_hex(8)}")
+        fd = os.open(tmp_path, open_flags, effective_mode)
         try:
-            try:
-                os.chmod(tmp_path, mode)
-            except OSError:
-                pass
             view = memoryview(raw)
             written = 0
             while written < len(raw):

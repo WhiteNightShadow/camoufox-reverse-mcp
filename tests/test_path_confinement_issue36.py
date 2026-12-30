@@ -407,3 +407,164 @@ def test_cli_output_dir_extends_allowed_roots_without_opening_arbitrary_paths(
         resolve_output_path(str(forbidden / "nope.txt"))
     with pytest.raises(FileNotFoundError):
         resolve_input_path(str(work / "missing.txt"), must_exist=True)
+
+
+async def test_v1143_deep_symlink_bounce_vcs_git_and_zero_oracle_hardening(
+    monkeypatch, tmp_path
+):
+    work = tmp_path / "workspace"
+    outside = tmp_path / "outside"
+    work.mkdir()
+    outside.mkdir()
+    (outside / "real_sub").mkdir()
+    outside_secret = outside / "secret_target.txt"
+    outside_secret.write_text("SECRET", encoding="utf-8")
+    _use_zero_config_cwd(monkeypatch, work)
+
+    # 1. .git / .GIT / trailing-dot VCS metadata protection (Issue #37 CWE-73 defense-in-depth)
+    (work / ".git" / "hooks").mkdir(parents=True)
+    fake_page = SimpleNamespace(
+        evaluate=AsyncMock(return_value={"navigator": {}, "window": {"location": "about:blank"}})
+    )
+    monkeypatch.setattr(jsvmp.browser_manager, "get_active_page", AsyncMock(return_value=fake_page))
+    for git_target in (".git/config", ".GIT/hooks/pre-commit", "sub/.Git/info/exclude"):
+        res = await jsvmp.compare_env(output_path=git_target, overwrite=True)
+        assert "error" in res and ".git" in res["error"], (git_target, res)
+    # Even under --allow-any-path, .git metadata remains off-limits:
+    configure_allowed_roots(None, allow_any=True)
+    with pytest.raises(ValueError, match=r"\.git"):
+        resolve_output_path(str(work / ".GIT" / "config"), overwrite=True, create_parents=False)
+    _use_zero_config_cwd(monkeypatch, work)
+
+    # 2. Trailing slashes and '.' / '..' pseudo-file segments rejected
+    for bad_syntax in ("new_dir/", "sub/.", "sub/..", "."):
+        with pytest.raises(ValueError):
+            resolve_output_path(bad_syntax, create_parents=False)
+
+    # 3. Ancestor-bounce symlink, self-root symlink, --allow-any-path deep parent symlink, & zero realpath leak
+    if hasattr(os, "symlink"):
+        try:
+            os.symlink(work, work / "self_link")
+            os.symlink(tmp_path, work / "parent_bounce")
+            os.symlink(outside, outside / "ext_sym_to_outside")
+            os.symlink(outside, work / "to_outside")
+        except OSError:
+            pytest.skip("symlinks unavailable on this runner")
+
+        # Self-root symlink ("self_link/out.json" resolves to work/out.json, must still be rejected!)
+        with pytest.raises(ValueError, match="symlink"):
+            resolve_output_path("self_link/out.json", create_parents=False)
+        # Ancestor-bounce ("parent_bounce/workspace/out.json" bounces out then back into work!)
+        with pytest.raises(ValueError, match="symlink"):
+            resolve_output_path("parent_bounce/workspace/out.json", create_parents=False)
+
+        # Out-of-root error MUST NOT disclose resolved symlink target path!
+        outside_link_probe = str(outside / "ext_sym_to_outside" / "probe.json")
+        with pytest.raises(ValueError) as exc_info:
+            resolve_output_path(outside_link_probe, create_parents=False)
+        assert "outside allowed directory roots" in str(exc_info.value)
+        assert "resolves to" not in str(exc_info.value)
+
+        # --allow-any-path must still reject symlinked ancestor ABOVE an existing real subdirectory!
+        configure_allowed_roots(None, allow_any=True)
+        with pytest.raises(ValueError, match="symlink"):
+            resolve_output_path(
+                str(work / "to_outside" / "real_sub" / "deep_escape.txt"),
+                create_parents=False,
+            )
+        _use_zero_config_cwd(monkeypatch, work)
+
+    # 4. macOS / OS-level --output-dir /tmp compatibility
+    tmp_sub = Path("/tmp")
+    if tmp_sub.exists():
+        configure_allowed_roots([str(work), "/tmp"], allow_any=False)
+        resolved_tmp = resolve_output_path(
+            f"/tmp/mcp_confinement_probe_{os.getpid()}.json", create_parents=False
+        )
+        assert resolved_tmp.name == f"mcp_confinement_probe_{os.getpid()}.json"
+        _use_zero_config_cwd(monkeypatch, work)
+
+    # 5. import_state pre-reads before _ensure_browser() and rejects non-object JSON
+    ensure = AsyncMock()
+    monkeypatch.setattr(storage.browser_manager, "_ensure_browser", ensure)
+    missing_imp = await storage.import_state("does_not_exist.json")
+    assert "error" in missing_imp and ensure.await_count == 0
+    (work / "null_state.json").write_text("null", encoding="utf-8")
+    null_imp = await storage.import_state("null_state.json")
+    assert "error" in null_imp and "JSON object" in null_imp["error"] and ensure.await_count == 0
+
+    # 6. debugger_rdp_tools._expand does NOT expand environment variables
+    from camoufox_reverse_mcp.debugger_rdp_tools import _expand
+
+    monkeypatch.setenv("MCP_RDP_SECRET_ENV", "/secret_ leaked_path")
+    assert "secret_" not in str(_expand("$MCP_RDP_SECRET_ENV/firefox"))
+
+    # 7. query_trace_file zero host-existence oracle outside CACHE_DIR
+    q_exist = await trace.query_trace_file(str(outside_secret))
+    q_missing = await trace.query_trace_file(str(outside / "no_such_file.jsonl"))
+    assert q_exist == q_missing == {
+        "mode": "error",
+        "reason": "file_path must be a PropertyTracer JSONL under the trace cache",
+    }
+
+    # 8. trace_session(action="stop", path="") uses default private cache archive
+    async def write_zip(*, path: str):
+        Path(path).write_bytes(b"PK\x03\x04empty_path_ok")
+
+    tracing = SimpleNamespace(start=AsyncMock(), stop=AsyncMock(side_effect=write_zip))
+    monkeypatch.setattr(
+        trace_session, "browser_manager", SimpleNamespace(contexts={"default": SimpleNamespace(tracing=tracing)})
+    )
+    monkeypatch.setattr(trace_session, "_TRACES", {})
+    await trace_session.trace_session(action="start")
+    empty_str_stop = await trace_session.trace_session(action="stop", path="")
+    assert empty_str_stop.get("recording") is False
+    saved_default = Path(empty_str_stop["path"])
+    try:
+        assert CACHE_DIR.resolve() in saved_default.resolve().parents
+    finally:
+        if saved_default.exists():
+            saved_default.unlink()
+
+    # 9. write_text_evidence(overwrite=True) preserves existing restrictive 0600 mode
+    strict_file = work / "strict.txt"
+    write_text_evidence(str(strict_file), "v1", mode=0o600)
+    write_text_evidence(str(strict_file), "v2", overwrite=True)  # default mode=0o644
+    if os.name != "nt":
+        assert stat.S_IMODE(strict_file.stat().st_mode) == 0o600
+
+    # 10. instrumentation sidecar write failure rolls back newly created output_path cleanly
+    rollback_out = work / "rb.js"
+    sites_blocker = work / "rb.js.sites.json"
+    monkeypatch.setattr(
+        instrumentation,
+        "_rewrite_text",
+        lambda *a, **kw: {
+            "rewritten": "var a = 1;",
+            "stats": {"source_sites": [{"id": "s0"}]},
+            "mode_used": "ast",
+            "edit_count": 1,
+            "error": None,
+            "capped": False,
+            "inject": None,
+        },
+    )
+    orig_write = write_text_evidence
+
+    def fail_on_sidecar(p, text, **kw):
+        if str(p).endswith(".sites.json"):
+            raise OSError("simulated sidecar write failure")
+        return orig_write(p, text, **kw)
+
+    import camoufox_reverse_mcp.utils.evidence as ev_mod
+
+    monkeypatch.setattr(ev_mod, "write_text_evidence", fail_on_sidecar)
+    rb_res = await instrumentation.instrumentation(
+        "rewrite_source",
+        source="var u = navigator.userAgent;",
+        output_path=str(rollback_out),
+        include_source_site=True,
+    )
+    assert "error" in rb_res and "simulated sidecar write failure" in rb_res["error"]
+    assert not rollback_out.exists() and not sites_blocker.exists()
+

@@ -77,8 +77,8 @@ Add this to your client's MCP configuration, such as `.cursor/mcp.json` for Curs
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and git first, then run these once in a terminal:
 
 ```bash
-uvx --from "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.2" camoufox-reverse-mcp --version
-uvx --from "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.2" camoufox fetch
+uvx --from "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.3" camoufox-reverse-mcp --version
+uvx --from "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.3" camoufox fetch
 ```
 
 The first command downloads the dependencies and confirms the version, which keeps your client from timing out on the first start. The second downloads the browser into your user cache, so clearing uvx environments does not remove it.
@@ -92,7 +92,7 @@ Add this to your client's MCP configuration:
       "command": "uvx",
       "args": [
         "--from",
-        "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.2",
+        "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.3",
         "camoufox-reverse-mcp"
       ]
     }
@@ -103,18 +103,18 @@ Add this to your client's MCP configuration:
 Claude Code can add it with one command:
 
 ```bash
-claude mcp add --scope user camoufox-reverse -- uvx --from "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.2" camoufox-reverse-mcp
+claude mcp add --scope user camoufox-reverse -- uvx --from "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.3" camoufox-reverse-mcp
 ```
 
 <details>
 <summary>Updating and persistent installs</summary>
 
-**Updating**: find the latest tag on [Releases](https://github.com/WhiteNightShadow/camoufox-reverse-mcp/releases), change `@v1.14.2` in the configuration to it, and restart your client. A tag never moves on its own. Without `@v1.14.2`, every start follows the latest commit on main, which is not recommended for daily use. If `check_environment` reports a missing browser, run `camoufox fetch` again with the new tag.
+**Updating**: find the latest tag on [Releases](https://github.com/WhiteNightShadow/camoufox-reverse-mcp/releases), change `@v1.14.3` in the configuration to it, and restart your client. A tag never moves on its own. Without `@v1.14.3`, every start follows the latest commit on main, which is not recommended for daily use. If `check_environment` reports a missing browser, run `camoufox fetch` again with the new tag.
 
 **Persistent install**: set `command` to `camoufox-reverse-mcp` and leave out `args`. Fetch the browser with the `uvx ... camoufox fetch` command above, because both setups share the same browser.
 
 ```bash
-uv tool install "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.2"
+uv tool install "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@v1.14.3"
 uv tool install --force "git+https://github.com/WhiteNightShadow/camoufox-reverse-mcp.git@<new-tag>"
 ```
 
@@ -185,7 +185,8 @@ Put them after the start command. With uvx, put them after `camoufox-reverse-mcp
 
 ## Changelog
 
-- **v1.14.2** (2026-12-30): security hardening for #36 (CWE-22 / CWE-59) — confines all tool-controlled file reads and writes through `utils/evidence.py` to the server working directory by default (extensible via `--output-dir <dir>`), rejects `../` traversal, outside absolute paths, symlink targets, and symlinked parent directories **before** creating any directories, defaults existing-file overwrite to `overwrite=False`, and enforces `0600` permissions on `export_state`, sensitive `export_network_capture`, and `trace_session` archives. [Notes](docs/releases/v1.14.2.md)
+- **v1.14.3** (2026-12-30): defense-in-depth file I/O hardening (#36 & #37, CWE-22 / CWE-59 / CWE-73) — enforces full lexical-ancestor symlink/NTFS-junction rejection (blocking ancestor-bounce and root-pointing symlinks), denies reads/writes inside `.git` VCS metadata (case-insensitive and Windows trailing-dot normalized), and removes out-of-root `realpath`/existence disclosure oracles; switches `import_state` to `O_NOFOLLOW` in-memory pre-read before `_ensure_browser()`, hardens `query_trace_file` inside `CACHE_DIR` with `O_NOFOLLOW`, removes `expandvars` in `debugger_rdp_tools`, preserves `trace_session(path="")` compatibility, and honors process `umask`/restrictive modes thread-safely on atomic overwrite. [Notes](docs/releases/v1.14.3.md)
+- **v1.14.2** (2026-12-30): security hardening for #36 (CWE-22 / CWE-59) — confines tool-controlled file reads and writes through `utils/evidence.py` to the server working directory by default (extensible via `--output-dir <dir>`, while `query_trace_file` remains confined to the private `CACHE_DIR` trace cache), rejects `../` traversal, outside absolute paths, symlink targets, and symlinked parent directories **before** creating any directories, defaults existing-file overwrite to `overwrite=False`, and enforces `0600` permissions on `export_state`, sensitive `export_network_capture`, and `trace_session` archives. [Notes](docs/releases/v1.14.2.md)
 - **v1.14.1** (2026-12-17): fixes the dead end and call-order sensitivity in `launch_browser` when the browser is still connected but every tab has crashed or closed — it now consistently heals in-place in the active context (`_heal_missing_page()`, re-attaching listeners and routes and returning `already_running` + `healed_page=True` while preserving cookies, capture buffers, and `session_epoch`), handles page `"crash"` events before `is_closed()` flips, keeps `_session_is_usable()` strictly read-only and idempotent, and relaunches (`recovered_stale_session=True`) only when disconnected or healing fails. [Notes](docs/releases/v1.14.1.md)
 - **v1.14.0** (2026-12-07): adds `replay_request` (44 tools in total) to replay captured or explicit requests with edited query params / headers / cookie / body and optional named TLS/HTTP2 fingerprints (`impersonate` via `curl_cffi`); `cookies` gains zero-secret `action="summary"`; `list_network_requests` exposes bounded `query_params`, `query_param_multi`, and `full_url`; `launch_browser` / `navigate` report live capture buffer status and `session_epoch`; `evaluate_js` reports `realm` diagnostics with opt-out `measure_realm=False`; `trace_property_access` adds `script_url_pattern`. [Notes](docs/releases/v1.14.0.md)
 - **v1.13.1** (2026-11-25): `list_network_requests` (and `wait_for` request summaries) no longer truncates `url` silently — long URLs end with `…` and expose `url_truncated` / `url_length`, so a cut query tail can no longer be read as a missing parameter; the docstring now requires `get_network_request` for the complete URL before reading parameters, signatures or tokens. [Notes](docs/releases/v1.13.1.md)
@@ -205,6 +206,7 @@ See [CHANGELOG_en.md](CHANGELOG_en.md) for every version.
 - [@chung1912](https://github.com/chung1912) — `uvx` install suggestion and `uv tool install` setup
 - [@tunguyen1993](https://github.com/tunguyen1993) — `script_url` escaping report and fix for `hook_jsvmp_interpreter`
 - [@yeanhoo](https://github.com/yeanhoo) (`petuniayan`) — `save_path` path traversal and parent-directory creation security report (#36)
+- [@TianYu-0829](https://github.com/TianYu-0829) — `compare_env` file-write confinement security report (#37)
 
 ## Feedback / Contact
 

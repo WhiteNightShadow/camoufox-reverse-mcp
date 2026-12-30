@@ -31,7 +31,7 @@ async def scripts(
     Returns:
         For "list": list of script info dicts.
         For "get": dict with source string.
-        For "save": dict with status, path, size.
+        For "save": dict with status, path, size, bytes, and sha256.
     """
     if action == "list":
         return await _list_scripts()

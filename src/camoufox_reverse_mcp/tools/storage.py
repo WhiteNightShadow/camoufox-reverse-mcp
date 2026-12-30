@@ -240,17 +240,26 @@ async def import_state(state_path: str) -> dict:
     """Import browser state from a JSON file by creating a new context.
 
     Args:
-        state_path: Path to the state JSON file inside the workspace (or --output-dir).
+        state_path: Path to an existing regular state JSON file inside the
+            workspace (or --output-dir). Read safely without following symlinks
+            before launching or touching the browser.
 
     Returns:
         dict with status and the new context name.
     """
-    from ..utils.evidence import resolve_input_path
+    import asyncio
+    import json
+    from ..utils.evidence import read_bytes_evidence
 
     try:
-        resolved = resolve_input_path(state_path, must_exist=False, label="state_path")
+        resolved, raw = await asyncio.to_thread(
+            read_bytes_evidence, state_path, label="state_path"
+        )
+        state_dict = json.loads(raw.decode("utf-8"))
+        if not isinstance(state_dict, dict):
+            raise ValueError("state_path must contain a JSON object")
         await browser_manager._ensure_browser()
-        ctx = await browser_manager.browser.new_context(storage_state=str(resolved))
+        ctx = await browser_manager.browser.new_context(storage_state=state_dict)
         ctx_name = f"imported_{len(browser_manager.contexts)}"
         browser_manager.contexts[ctx_name] = ctx
         for script in browser_manager._persistent_scripts:

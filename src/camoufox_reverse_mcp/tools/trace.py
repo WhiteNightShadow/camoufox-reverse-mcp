@@ -609,37 +609,75 @@ async def query_trace_file(
         return {"mode": "error", "reason": "invalid limit or bucket_ms"}
     if filter_kind and filter_kind.lower() not in {"get", "set", "call"}:
         return {"mode": "error", "reason": "filter_kind must be get, set, or call"}
-    raw_path = Path(file_path).expanduser()
-    if raw_path.is_symlink():
-        return {
-            "mode": "error",
-            "reason": "file_path must not be a symlink",
-        }
-    path = raw_path.resolve()
-    if not path.exists():
-        return {"mode": "error", "reason": f"File not found: {file_path}"}
-    allowed = False
-    for root in (CACHE_DIR.resolve(),):
-        try:
-            path.relative_to(root)
-            allowed = True
-        except ValueError:
-            pass
-    if not allowed or path.suffix != ".jsonl":
-        return {
-            "mode": "error",
-            "reason": "file_path must be a PropertyTracer JSONL under the trace cache",
-        }
-
-    file_size = path.stat().st_size
-    events = sort_events(
-        load_events(
-            path,
-            annotate=True,
-            limit=MAX_LOADED_EVENTS,
-            max_bytes=MAX_LOADED_BYTES,
-        )
+    import os
+    from ..utils.evidence import (
+        _is_link_or_junction,
+        _is_macos_system_symlink,
+        _is_within_root,
+        _validate_raw_path_syntax,
     )
+
+    try:
+        stripped = _validate_raw_path_syntax(file_path, label="file_path")
+        expanded_str = os.path.abspath(os.path.expanduser(stripped))
+        if os.name == "nt" and ":" in os.path.splitdrive(expanded_str)[1]:
+            return {
+                "mode": "error",
+                "reason": "file_path must be a PropertyTracer JSONL under the trace cache",
+            }
+        lexical = Path(expanded_str)
+        cache_lexical = Path(os.path.abspath(os.path.expanduser(str(CACHE_DIR))))
+        cache_root = Path(os.path.realpath(cache_lexical))
+
+        # Pure lexical confinement + suffix check BEFORE any disk probe (zero host-existence oracle).
+        if lexical.suffix != ".jsonl" or not (
+            _is_within_root(lexical, cache_root) or _is_within_root(lexical, cache_lexical)
+        ):
+            return {
+                "mode": "error",
+                "reason": "file_path must be a PropertyTracer JSONL under the trace cache",
+            }
+
+        stop_at = cache_root if _is_within_root(lexical, cache_root) else cache_lexical
+        probe = lexical
+        while True:
+            if probe == stop_at:
+                break
+            if _is_link_or_junction(probe) and not _is_macos_system_symlink(probe):
+                return {
+                    "mode": "error",
+                    "reason": "file_path must not be a symlink",
+                }
+            if probe.parent == probe:
+                break
+            probe = probe.parent
+
+        path = Path(os.path.realpath(lexical))
+        if path.suffix != ".jsonl" or not _is_within_root(path, cache_root):
+            return {
+                "mode": "error",
+                "reason": "file_path must be a PropertyTracer JSONL under the trace cache",
+            }
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            return {"mode": "error", "reason": f"File not found: {file_path}"}
+        if _is_link_or_junction(path):
+            return {"mode": "error", "reason": "file_path must not be a symlink"}
+        if not os.path.isfile(path):
+            return {"mode": "error", "reason": "file_path must be a regular JSONL file"}
+
+        file_size = st.st_size
+        events = sort_events(
+            load_events(
+                path,
+                annotate=True,
+                limit=MAX_LOADED_EVENTS,
+                max_bytes=MAX_LOADED_BYTES,
+            )
+        )
+    except Exception as exc:
+        return {"mode": "error", "reason": str(exc)}
     input_truncated = bool(
         len(events) >= MAX_LOADED_EVENTS or file_size > MAX_LOADED_BYTES
     )

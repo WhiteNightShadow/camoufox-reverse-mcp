@@ -75,7 +75,8 @@ async def trace_session(
     if not _TRACES:
         return {"error": note or "no trace is being recorded; call action='start' first"}
 
-    if path is not None:
+    has_custom_path = path is not None and path != ""
+    if has_custom_path:
         try:
             # Validate confinement, non-symlink, and overwrite BEFORE stopping active trace!
             resolve_output_path(path, overwrite=overwrite, create_parents=False)
@@ -83,38 +84,54 @@ async def trace_session(
         except Exception as e:
             return {"error": str(e)}
     else:
-        trace_dir = CACHE_DIR / "playwright-traces"
-        trace_dir.mkdir(parents=True, exist_ok=True)
-        try:
-            os.chmod(trace_dir, 0o700)
-        except OSError:
-            pass
-        dest = pathlib.Path(os.path.realpath(trace_dir)) / (
-            f"mcp-trace-{int(time.time() * 1000)}-{os.getpid()}.zip"
-        )
+        from ..utils.evidence import _is_link_or_junction
 
-    fd, tmp_zip = tempfile.mkstemp(prefix=".mcp_trace_", suffix=".zip", dir=str(dest.parent))
-    os.close(fd)
+        try:
+            if _is_link_or_junction(CACHE_DIR):
+                raise ValueError(f"{CACHE_DIR} is a symlink; refusing trace cache directory")
+            trace_dir = CACHE_DIR / "playwright-traces"
+            if trace_dir.exists() or os.path.lexists(trace_dir):
+                if _is_link_or_junction(trace_dir) or not trace_dir.is_dir():
+                    raise ValueError(f"{trace_dir} must be a real directory, not a symlink or file")
+            else:
+                trace_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                os.chmod(trace_dir, 0o700)
+            except OSError:
+                pass
+            dest = pathlib.Path(os.path.realpath(trace_dir)) / (
+                f"mcp-trace-{int(time.time() * 1000)}-{os.getpid()}.zip"
+            )
+        except Exception as e:
+            return {"error": str(e)}
+
+    tmp_zip: str | None = None
+    stopped_tracing = False
     try:
+        fd, tmp_zip = tempfile.mkstemp(prefix=".mcp_trace_", suffix=".zip", dir=str(dest.parent))
+        os.close(fd)
         try:
             os.chmod(tmp_zip, 0o600)
         except OSError:
             pass
+        stopped_tracing = True
         await ctx.tracing.stop(path=tmp_zip)
         _TRACES.clear()
+
+        from ..utils.evidence import _is_link_or_junction
 
         try:
             st = os.lstat(dest)
         except FileNotFoundError:
             st = None
         if st is not None:
-            if stat.S_ISLNK(st.st_mode):
+            if stat.S_ISLNK(st.st_mode) or _is_link_or_junction(dest):
                 raise ValueError(f"{dest} is a symlink; refusing to overwrite symlink")
             if stat.S_ISDIR(st.st_mode):
                 raise IsADirectoryError(f"{dest} is a directory, not a file")
             if not stat.S_ISREG(st.st_mode):
                 raise ValueError(f"{dest} is not a regular file")
-            if not overwrite and path is not None:
+            if not overwrite and has_custom_path:
                 raise FileExistsError(f"{dest} already exists; pass overwrite=true to replace it")
         try:
             os.chmod(tmp_zip, 0o600)
@@ -122,9 +139,10 @@ async def trace_session(
             pass
         os.replace(tmp_zip, dest)
     except Exception as e:
-        _TRACES.clear()
+        if stopped_tracing:
+            _TRACES.clear()
         try:
-            if os.path.exists(tmp_zip):
+            if tmp_zip and os.path.exists(tmp_zip):
                 os.unlink(tmp_zip)
         except OSError:
             pass

@@ -341,7 +341,7 @@ async def extract_script(
         if request_id is None and body is None:
             return {"error": "Provide request_id or body"}
         if output_file is not None:
-            resolve_output_path(output_file, overwrite=overwrite)
+            resolve_output_path(output_file, overwrite=overwrite, create_parents=False)
 
         partial = False
         if body is None:
@@ -586,7 +586,7 @@ def resolve_mock_body_file(value) -> tuple[Path | None, str | None]:
         return None, "mock_response.body_file must be a non-empty path string"
     try:
         canonical, _ = _canonicalize_and_confine(value, label="mock_response.body_file")
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         return None, str(exc)
     return canonical, None
 
@@ -601,7 +601,7 @@ def read_mock_body_file(path: Path, max_bytes: int | None = None) -> tuple[str |
     try:
         try:
             canonical, _ = _canonicalize_and_confine(str(path), label="mock_response.body_file")
-        except ValueError as exc:
+        except (ValueError, OSError) as exc:
             return None, str(exc)
         if canonical.is_dir():
             # Windows raises PermissionError on os.open() for a directory; check first.
